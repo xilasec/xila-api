@@ -17,9 +17,13 @@ permissions:
   contents: read
   security-events: write
 
+# A newer push cancels a superseded scan of the same ref. A release's scans
+# (workflow_call: github.workflow and github.ref are the caller's) get a
+# group of their own and are never cancelled: a release called from main
+# shared main's group, and the next push to main cancelled its gate.
 concurrency:
-  group: security-${{ github.ref }}
-  cancel-in-progress: true
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.workflow == 'Security' }}
 
 env:
   OPENGREP_VERSION: v1.33.1
