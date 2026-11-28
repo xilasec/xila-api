@@ -29,7 +29,7 @@ jobs:
       contents: write # the release, its tag and the release branch
       pull-requests: write # the release PR
       issues: write # its labels
-      actions: write # starting the checks on the release PR
+      actions: write # approving the checks on the release PR
     outputs:
       created: ${{ steps.release.outputs.release_created }}
       tag: ${{ steps.release.outputs.tag_name }}
@@ -40,11 +40,12 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
-      # A PR opened or updated with GITHUB_TOKEN starts no workflow, so the
-      # checks main requires would never report on the release PR. A
-      # workflow_dispatch is the exception: its checks land on the release
-      # branch's head commit, which is the PR's.
-      - name: Run the required checks on the release PR
+      # A PR opened or updated with GITHUB_TOKEN gets its pull_request runs,
+      # but they wait for approval (action_required), so the checks main
+      # requires never report and the release PR stays blocked. Checks from
+      # other events on the same commit don't count for a PR. Approve the
+      # release PR's own runs: its head is what Release Please just pushed.
+      - name: Approve the checks on the release PR
         if: steps.release.outputs.prs_created == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -52,11 +53,27 @@ jobs:
           set -euo pipefail
           # The REST pulls list, not `gh pr list --label`: that goes through
           # search, which doesn't see a PR labelled a moment ago.
-          branch=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" \
-            -q '[.[] | select(any(.labels[]; .name == "autorelease: pending"))][0].head.ref // empty')
-          [ -n "$branch" ] || { echo "no open release PR found" >&2; exit 1; }
-          gh workflow run ci.yml -R "$GITHUB_REPOSITORY" --ref "$branch"
-          gh workflow run security.yml -R "$GITHUB_REPOSITORY" --ref "$branch"
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" \
+            -q '[.[] | select(any(.labels[]; .name == "autorelease: pending"))][0].head.sha // empty')
+          [ -n "$sha" ] || { echo "no open release PR found" >&2; exit 1; }
+          # The runs appear a few seconds after the push; done once CI and
+          # Security are both past approval.
+          for _ in $(seq 1 30); do
+            runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request&head_sha=$sha&per_page=100" \
+              -q '.workflow_runs[] | "\(.id) \(.path) \(.conclusion // .status)"')
+            for id in $(awk '$3 == "action_required" {print $1}' <<<"$runs"); do
+              gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/approve" >/dev/null || {
+                echo "approving run $id failed; approve the release PR's runs by hand: gh api -X POST repos/$GITHUB_REPOSITORY/actions/runs/$id/approve" >&2
+                exit 1
+              }
+              echo "approved run $id"
+            done
+            started=$(awk '$3 != "action_required" && ($2 ~ /\/ci\.yml$/ || $2 ~ /\/security\.yml$/) {print $2}' <<<"$runs" | sort -u | wc -l)
+            [ "$started" -eq 2 ] && exit 0
+            sleep 10
+          done
+          echo "the release PR's CI and Security runs did not start for $sha" >&2
+          exit 1
 
   publish:
     needs: release-please
