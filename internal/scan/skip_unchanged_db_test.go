@@ -150,36 +150,55 @@ func TestSkipUnchangedIsCheaperThanFullReprocess(t *testing.T) {
 		t.Fatalf("ingest 1: %v", err)
 	}
 
-	// Second upload: content differs by one finding (not unchanged) -> full pipeline.
-	full := strings.Replace(report, "HIGH", "CRITICAL", 1)
-	fullStart := time.Now()
-	scFull, err := svc.Ingest(ctx, scan.IngestRequest{ProjectID: projectID, Scanner: "trivy", CloseMissing: true},
-		strings.NewReader(full))
-	fullElapsed := time.Since(fullStart)
-	if err != nil {
-		t.Fatalf("ingest full: %v", err)
-	}
-	if scFull.UnchangedOf != nil {
-		t.Fatalf("expected a full reprocess, got unchanged_of=%v", scFull.UnchangedOf)
+	// One wall-clock sample per path is at the mercy of a runner stall (GC,
+	// autovacuum, a noisy neighbour): CI once timed a skip at 1.2s against a
+	// 0.3s reprocess. Alternate a few rounds and compare each path's fastest,
+	// which a stall can't inflate; a skip path that is slower every time still
+	// fails.
+	const rounds = 3
+	var fullBest, skipBest time.Duration
+	for r := range rounds {
+		// Raises finding r to CRITICAL: differs from the previous round's
+		// content (the target's latest scan) -> full pipeline.
+		full := strings.Replace(report,
+			fmt.Sprintf(`"PkgName":"pkg%d","InstalledVersion":"1.0","Severity":"HIGH"`, r),
+			fmt.Sprintf(`"PkgName":"pkg%d","InstalledVersion":"1.0","Severity":"CRITICAL"`, r), 1)
+		fullStart := time.Now()
+		scFull, err := svc.Ingest(ctx, scan.IngestRequest{ProjectID: projectID, Scanner: "trivy", CloseMissing: true},
+			strings.NewReader(full))
+		fullElapsed := time.Since(fullStart)
+		if err != nil {
+			t.Fatalf("round %d: ingest full: %v", r, err)
+		}
+		if scFull.UnchangedOf != nil {
+			t.Fatalf("round %d: expected a full reprocess, got unchanged_of=%v", r, scFull.UnchangedOf)
+		}
+
+		// Repeats that content exactly (timestamp differs only) -> skip path.
+		skipStart := time.Now()
+		scSkip, err := svc.Ingest(ctx, scan.IngestRequest{ProjectID: projectID, Scanner: "trivy", CloseMissing: true},
+			strings.NewReader(strings.Replace(full, `"Results"`, `"CreatedAt":"2030-01-01T00:00:00Z","Results"`, 1)))
+		skipElapsed := time.Since(skipStart)
+		if err != nil {
+			t.Fatalf("round %d: ingest skip: %v", r, err)
+		}
+		if scSkip.UnchangedOf == nil {
+			t.Fatalf("round %d: expected the repeat to be skipped", r)
+		}
+
+		t.Logf("round %d: full reprocess of %d findings: %v; skipped repeat: %v", r, n, fullElapsed, skipElapsed)
+		if r == 0 || fullElapsed < fullBest {
+			fullBest = fullElapsed
+		}
+		if r == 0 || skipElapsed < skipBest {
+			skipBest = skipElapsed
+		}
 	}
 
-	// Third upload: repeats the second one's content exactly (timestamp differs
-	// only) -> skip path.
-	skipStart := time.Now()
-	scSkip, err := svc.Ingest(ctx, scan.IngestRequest{ProjectID: projectID, Scanner: "trivy", CloseMissing: true},
-		strings.NewReader(strings.Replace(full, `"Results"`, `"CreatedAt":"2030-01-01T00:00:00Z","Results"`, 1)))
-	skipElapsed := time.Since(skipStart)
-	if err != nil {
-		t.Fatalf("ingest skip: %v", err)
-	}
-	if scSkip.UnchangedOf == nil {
-		t.Fatalf("expected the repeat to be skipped")
-	}
-
-	t.Logf("full reprocess of %d findings: %v; skipped repeat: %v (%.1fx faster)",
-		n, fullElapsed, skipElapsed, float64(fullElapsed)/float64(max(skipElapsed, 1)))
-	if skipElapsed > fullElapsed {
-		t.Errorf("skip-unchanged (%v) was slower than a full reprocess (%v) of %d findings", skipElapsed, fullElapsed, n)
+	t.Logf("fastest of %d: full reprocess %v; skipped repeat %v (%.1fx faster)",
+		rounds, fullBest, skipBest, float64(fullBest)/float64(max(skipBest, 1)))
+	if skipBest > fullBest {
+		t.Errorf("skip-unchanged (fastest %v) was slower than a full reprocess (fastest %v) of %d findings", skipBest, fullBest, n)
 	}
 }
 
