@@ -155,7 +155,7 @@ go test ./internal/scanner/    # fast, no database needed
 | JFrog Xray (`jfrog-xray`) | Unified vulnerabilities JSON (package = the vulnerable component) | SCA |
 | AWS Inspector2 (`aws-inspector2`) | `list-findings` JSON (ECR → container, EC2/Lambda → SCA, code → SAST; SUPPRESSED → risk accepted) | cloud |
 | AWS Security Hub (`aws-security-hub`) | ASFF `get-findings` JSON (PASSED / ARCHIVED / RESOLVED skipped; SUPPRESSED → risk accepted) | cloud |
-| Google Security Command Center (`gcp-scc`) | `gcloud scc findings list --format=json`, a ListFindings API page or a notification stream (CVE findings → one SCA/container finding per package, keyed on the CVE; misconfigurations / threats → cloud, rule = category; located at the resource, a Web Security Scanner finding at its page; INACTIVE skipped; MUTED → risk accepted) | cloud |
+| Google Security Command Center (`gcp-scc`) | `gcloud scc findings list --format=json`, a ListFindings API page or a notification stream (CVE findings → one SCA/container finding per package, keyed on the CVE; misconfigurations / threats → cloud, rule = category; located at the resource, a Web Security Scanner finding at its page; each resource is its own `cloud_resource` asset, so the same CVE on two VMs is two findings; INACTIVE skipped; MUTED → risk accepted) | cloud |
 | Tenable Nessus (`nessus`) | `.nessus` XML or Tenable / Tenable.sc CSV (sniffed; severity 0 skipped) | DAST (network) |
 | OpenVAS / Greenbone (`openvas`) | XML report (Log/Debug skipped) | DAST (network) |
 | Qualys VM (`qualys`) | scan report XML or CSV (sniffed; information-gathered skipped) | DAST (network) |

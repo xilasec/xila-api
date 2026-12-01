@@ -922,7 +922,11 @@ and `internal/server/smoke_test.go` (missing smoke wiring causes a nil panic in 
   asset id when there is one, so a finding never moves between assets and the
   same package CVE in two images is two rows. Uploads name their asset by id
   (`asset_id`) or by identifier (`asset` + `asset_type`, created on first use
-  through `asset.Repository.Resolve`; `xila upload --asset`).
+  through `asset.Repository.Resolve`; `xila upload --asset`). A scan that
+  spans machines is split per asset (`scanner.AssetOf`: the finding's
+  `metadata.cloud_resource`, else its host) when the upload asks
+  (`split_assets`) or its parser always names the resource (`SplitsAssets`,
+  e.g. `gcp-scc`). Otherwise the same CVE on two VMs dedups into one.
 - Auto-close is scoped to the scan's target. `CloseMissing` only closes a
   finding whose `last_scan_id` scan had the same `asset_id` and `branch` as the
   closing scan (no last scan ⇒ the project-level target: no asset, no branch). A

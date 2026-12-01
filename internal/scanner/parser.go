@@ -163,6 +163,32 @@ func decodeJSONLines(r io.Reader, fn func(json.RawMessage) error) error {
 	}
 }
 
+// MetaCloudResource is the metadata key a parser sets to the full cloud
+// resource name a finding is about (//compute.googleapis.com/projects/…):
+// a split-assets scan files the finding under that resource's asset.
+const MetaCloudResource = "cloud_resource"
+
+// AssetOf is the asset a finding names, for a split-assets scan: its cloud
+// resource, else its host (HostOf). "" when it names neither.
+func AssetOf(pf ParsedFinding) (identifier string, t domain.AssetType) {
+	if v, ok := pf.Metadata[MetaCloudResource].(string); ok && strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v), domain.AssetCloudResource
+	}
+	if h := HostOf(pf); h != "" {
+		return h, domain.AssetHost
+	}
+	return "", ""
+}
+
+// SplitsAssets reports a parser whose every finding names the resource it is
+// about (a cloud security posture export spanning many machines), so its
+// scans are split per asset even when the upload didn't ask: otherwise the
+// same CVE on two VMs is one finding and dedup hides the second machine.
+func SplitsAssets(p Parser) bool {
+	s, ok := p.(interface{ SplitsAssets() bool })
+	return ok && s.SplitsAssets()
+}
+
 // HostOf is the machine a finding is about, as infrastructure parsers record
 // it (metadata host, else hostname, else ip; lowercased), or "" when the
 // finding names none. A split-assets scan files the finding under that host's

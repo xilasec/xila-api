@@ -97,3 +97,56 @@ func TestGCPSCCOtherShapes(t *testing.T) {
 		t.Error("an array of non-findings parsed")
 	}
 }
+
+// SCC reports a CVE once per affected version on a resource (a VM with
+// binaries built by two Go releases); that is one finding, and which entry
+// it keeps must not depend on the export's order.
+func TestGCPSCCFoldsVersions(t *testing.T) {
+	entry := func(n, version, fixed string) string {
+		return `{"finding":{"name":"organizations/1/sources/2/findings/` + n + `","category":"SOFTWARE_VULNERABILITY","findingClass":"VULNERABILITY","severity":"HIGH","state":"ACTIVE",` +
+			`"resourceName":"//compute.googleapis.com/projects/p/zones/z/instances/vm","vulnerability":{"cve":{"id":"CVE-2025-0001"},` +
+			`"offendingPackage":{"packageName":"go","packageType":"GO_STDLIB","packageVersion":"` + version + `"},` +
+			`"fixedPackage":{"packageName":"go","packageType":"GO_STDLIB","packageVersion":"` + fixed + `"}}}}`
+	}
+	older, newer := entry("a", "1.19.0", "1.19.13"), entry("b", "1.20.10", "1.20.14")
+	var got []ParsedFinding
+	for _, doc := range []string{"[" + older + "," + newer + "]", "[" + newer + "," + older + "]"} {
+		fs, err := NewGCPSCC().Parse(strings.NewReader(doc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(fs) != 1 {
+			t.Fatalf("got %d findings, want 1", len(fs))
+		}
+		f := fs[0]
+		if f.PackageVersion != "1.19.0" || f.FixedVersion != "1.19.13" || f.Purl != "pkg:golang/stdlib@1.19.0" {
+			t.Errorf("kept %s (fix %s, %s), want the 1.19.0 entry whole", f.PackageVersion, f.FixedVersion, f.Purl)
+		}
+		if vs, _ := f.Metadata["package_versions"].([]string); !slices.Equal(vs, []string{"1.19.0", "1.20.10"}) {
+			t.Errorf("package_versions = %v", f.Metadata["package_versions"])
+		}
+		got = append(got, f)
+	}
+	if got[0].Description != got[1].Description || got[0].Metadata["occurrences"] != got[1].Metadata["occurrences"] {
+		t.Errorf("order changed the finding: %+v vs %+v", got[0], got[1])
+	}
+}
+
+// Each SCC finding names its resource as its asset; host scanners' findings
+// still name their host.
+func TestAssetOf(t *testing.T) {
+	fs := parseFixture(t, NewGCPSCC(), "gcp-scc.json")
+	ssh := findRule(t, fs, "OPEN_SSH_PORT")
+	if id, typ := AssetOf(ssh); id != "//compute.googleapis.com/projects/acme-prod/global/firewalls/default-allow-ssh" || typ != domain.AssetCloudResource {
+		t.Errorf("AssetOf(scc) = %q %q", id, typ)
+	}
+	if id, typ := AssetOf(ParsedFinding{Metadata: map[string]any{"host": " Web-1 "}}); id != "web-1" || typ != domain.AssetHost {
+		t.Errorf("AssetOf(host) = %q %q", id, typ)
+	}
+	if id, _ := AssetOf(ParsedFinding{}); id != "" {
+		t.Errorf("AssetOf(none) = %q", id)
+	}
+	if !SplitsAssets(NewGCPSCC()) || SplitsAssets(NewTrivy()) {
+		t.Error("only the SCC parser splits by default")
+	}
+}

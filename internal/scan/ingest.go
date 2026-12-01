@@ -416,7 +416,7 @@ func (s *Service) runPipeline(ctx context.Context, sc Scan, raw io.Reader, forma
 		parsed[i].FilePath = relativePath(parsed[i].FilePath, sc.SourceRoot)
 	}
 
-	hostAsset, err := s.hostAssets(ctx, sc, parsed)
+	splitAsset, err := s.splitAssets(ctx, sc, parser, parsed)
 	if err != nil {
 		if _, ferr := s.scans.Finalize(ctx, sc.ID, domain.ScanFailed, nil, err.Error(), ""); ferr != nil {
 			return Scan{}, errors.Join(err, ferr)
@@ -427,8 +427,10 @@ func (s *Service) runPipeline(ctx context.Context, sc Scan, raw io.Reader, forma
 	findings := make([]finding.Finding, 0, len(parsed))
 	for _, pf := range parsed {
 		assetID := sc.AssetID
-		if id, ok := hostAsset[scanner.HostOf(pf)]; ok {
-			assetID = &id
+		if ident, t := scanner.AssetOf(pf); ident != "" {
+			if id, ok := splitAsset[assetKey{t, ident}]; ok {
+				assetID = &id
+			}
 		}
 		findings = append(findings, toFinding(sc.ProjectID, sc.Scanner, sc.ID, assetID, pf))
 		summary[string(pf.Severity)]++
@@ -857,29 +859,43 @@ func contentHash(scannerName string, parsed []scanner.ParsedFinding, closeMissin
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// hostAssets resolves the host asset of every machine a split-assets scan's
-// findings name (scanner.HostOf), creating the missing ones. Findings that name
-// no host stay on the scan's own target. nil when the scan isn't split.
-func (s *Service) hostAssets(ctx context.Context, sc Scan, parsed []scanner.ParsedFinding) (map[string]string, error) {
-	if !sc.SplitAssets || s.assets == nil {
+// assetKey names an asset by type and identifier.
+type assetKey struct {
+	t     domain.AssetType
+	ident string
+}
+
+// splitAssets resolves the asset of every machine or cloud resource a split
+// scan's findings name (scanner.AssetOf), creating the missing ones. A scan is
+// split when the upload asked (split_assets) or the parser always names each
+// finding's resource (scanner.SplitsAssets) and the upload named no asset of
+// its own. Findings that name none stay on the scan's own target. nil when
+// the scan isn't split.
+func (s *Service) splitAssets(ctx context.Context, sc Scan, parser scanner.Parser, parsed []scanner.ParsedFinding) (map[assetKey]string, error) {
+	split := sc.SplitAssets || (sc.AssetID == nil && scanner.SplitsAssets(parser))
+	if !split || s.assets == nil {
 		return nil, nil
 	}
-	seen := map[string]bool{}
-	var hosts []string
+	byType := map[domain.AssetType][]string{}
+	seen := map[assetKey]bool{}
 	for _, pf := range parsed {
-		if h := scanner.HostOf(pf); h != "" && !seen[h] {
-			seen[h] = true
-			hosts = append(hosts, h)
+		ident, t := scanner.AssetOf(pf)
+		if k := (assetKey{t, ident}); ident != "" && !seen[k] {
+			seen[k] = true
+			byType[t] = append(byType[t], ident)
 		}
 	}
-	if len(hosts) == 0 {
-		return nil, nil
+	out := map[assetKey]string{}
+	for t, idents := range byType {
+		ids, err := s.assets.Resolve(ctx, sc.ProjectID, t, idents)
+		if err != nil {
+			return nil, fmt.Errorf("split %s assets: %w", t, err)
+		}
+		for ident, id := range ids {
+			out[assetKey{t, ident}] = id
+		}
 	}
-	ids, err := s.assets.Resolve(ctx, sc.ProjectID, domain.AssetHost, hosts)
-	if err != nil {
-		return nil, fmt.Errorf("host assets: %w", err)
-	}
-	return ids, nil
+	return out, nil
 }
 
 // namedAsset resolves the asset an upload names by identifier, creating it

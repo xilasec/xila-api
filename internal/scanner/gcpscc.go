@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,6 +50,10 @@ func NewGCPSCC() GCPSCC { return GCPSCC{} }
 func (GCPSCC) Scanner() string { return "gcp-scc" }
 
 // PrimaryCategory is the scan-level category for SCC exports.
+// SplitsAssets files each finding under its resource's asset: one export
+// covers every VM, bucket and cluster in the organization.
+func (GCPSCC) SplitsAssets() bool { return true }
+
 func (GCPSCC) PrimaryCategory() domain.Category { return domain.CategoryCloud }
 
 type sccResult struct {
@@ -137,7 +142,39 @@ func (GCPSCC) Parse(r io.Reader) ([]ParsedFinding, error) {
 		}
 		out = append(out, sccFindings(*f, res.Resource)...)
 	}
-	return mergeSameLocation(out), nil
+	return sccFoldVersions(out), nil
+}
+
+// sccFoldVersions merges SCC's one-finding-per-version reports into one
+// finding per location: a VM running binaries built by Go 1.19.0 and 1.20.10
+// has the same stdlib CVE twice, which is one thing to fix. The entries are
+// sorted first so the one kept (its version, fix and purl together) doesn't
+// depend on the export's order, which would otherwise change the finding on
+// every re-import; every affected version is kept in package_versions.
+func sccFoldVersions(fs []ParsedFinding) []ParsedFinding {
+	type loc struct{ cat, rule, path, pkg string }
+	key := func(f ParsedFinding) loc { return loc{string(f.Category), f.RuleID, f.FilePath, f.Package} }
+	slices.SortStableFunc(fs, func(a, b ParsedFinding) int {
+		ka, kb := key(a), key(b)
+		return cmp.Or(cmp.Compare(ka.cat, kb.cat), cmp.Compare(ka.rule, kb.rule), cmp.Compare(ka.path, kb.path),
+			cmp.Compare(ka.pkg, kb.pkg), cmp.Compare(a.PackageVersion, b.PackageVersion))
+	})
+	versions := map[loc][]string{}
+	for _, f := range fs {
+		if k := key(f); f.PackageVersion != "" && !slices.Contains(versions[k], f.PackageVersion) {
+			versions[k] = append(versions[k], f.PackageVersion)
+		}
+	}
+	out := mergeSameLocation(fs)
+	for i := range out {
+		if vs := versions[key(out[i])]; len(vs) > 1 {
+			if out[i].Metadata == nil {
+				out[i].Metadata = map[string]any{}
+			}
+			out[i].Metadata["package_versions"] = vs
+		}
+	}
+	return out
 }
 
 // sccResults reads any of the accepted shapes into {finding, resource} pairs.
@@ -212,6 +249,7 @@ func sccFindings(f sccFinding, res sccResource) []ParsedFinding {
 			meta[k] = v
 		}
 	}
+	setIf(MetaCloudResource, resourceName)
 	setIf("source", f.ParentDisplayName)
 	setIf("resource_type", res.Type)
 	setIf("resource_display_name", res.DisplayName)

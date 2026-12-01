@@ -2350,40 +2350,50 @@ func (t ReachTarget) Reachability() domain.Reachability {
 // main) borrows the default version's, which is the best evidence there is.
 func (r *Repository) MatchInventory(ctx context.Context, projectID, scanID string) ([]ReachTarget, error) {
 	const q = `
-		SELECT f.id, f.severity, f.epss, f.kev, f.malicious, c.direct, c.depth, c.scope, COALESCE(f.exploit_maturity, ''),
-			COALESCE((SELECT a.exposure FROM assets a WHERE a.id = f.asset_id), ''),
-			project_priority_weights(f.project_id)
-		FROM findings f
-		LEFT JOIN assets fa ON fa.id = f.asset_id
-		JOIN LATERAL (
-			SELECT c.direct, c.depth, c.scope
-			FROM sbom_components c
-			WHERE c.project_id = f.project_id
-			  AND c.sbom_id IN (
-			      SELECT DISTINCT ON (artifact) id FROM sboms s
-			      WHERE project_id = f.project_id
-			        AND version_id = CASE
-			            WHEN EXISTS (SELECT 1 FROM sboms o WHERE o.version_id = f.version_id) THEN f.version_id
-			            ELSE (SELECT id FROM project_versions WHERE project_id = f.project_id AND is_default) END
-			        -- A finding on an asset that has its own SBOM (artifact =
-			        -- the asset's identifier: an image's scan and its SBOM) is
-			        -- matched against that SBOM only, never another image's.
-			        AND (s.artifact = fa.identifier
-			             OR NOT EXISTS (SELECT 1 FROM sboms own WHERE own.project_id = f.project_id AND own.artifact = fa.identifier))
-			      ORDER BY artifact, created_at DESC)
-			  AND (
-			      (f.purl <> '' AND c.purl = f.purl)
-			   OR (f.package_name <> '' AND lower(c.name) = lower(f.package_name)
-			       AND (f.package_version = '' OR c.version = f.package_version))
-			  )
-			ORDER BY (c.purl = f.purl) DESC,
-			         (c.scope = 'dev') ASC, (c.scope = 'optional') ASC,
-			         c.depth ASC NULLS FIRST
-			LIMIT 1
-		) c ON true
-		WHERE f.project_id = $1
-		  AND (f.package_name <> '' OR f.purl <> '')
-		  AND ($2::uuid IS NULL OR f.last_scan_id = $2)`
+		-- Set-based on purpose: a per-finding lateral re-ran the "current SBOM
+		-- per artifact" pick for every finding and took over 30 s on a project
+		-- with 12k image findings and a dozen SBOMs.
+		WITH cur AS (
+			-- Each version's current SBOM per artifact.
+			SELECT DISTINCT ON (version_id, artifact) id, version_id, artifact
+			FROM sboms WHERE project_id = $1
+			ORDER BY version_id, artifact, created_at DESC
+		), fs AS (
+			SELECT f.id, f.severity, f.epss, f.kev, f.malicious, f.purl, f.package_name, f.package_version,
+				COALESCE(f.exploit_maturity, '') AS maturity, COALESCE(fa.exposure, '') AS exposure, fa.identifier,
+				-- A version without SBOMs is matched against the default version's.
+				CASE WHEN EXISTS (SELECT 1 FROM cur WHERE cur.version_id = f.version_id) THEN f.version_id
+				     ELSE (SELECT id FROM project_versions WHERE project_id = $1 AND is_default) END AS sbom_version,
+				-- A finding on an asset that has its own SBOM (artifact = the
+				-- asset's identifier: an image's scan and its SBOM) is matched
+				-- against that SBOM only, never another image's.
+				EXISTS (SELECT 1 FROM sboms own WHERE own.project_id = $1 AND own.artifact = fa.identifier) AS has_own
+			FROM findings f
+			LEFT JOIN assets fa ON fa.id = f.asset_id
+			WHERE f.project_id = $1
+			  AND (f.package_name <> '' OR f.purl <> '')
+			  AND ($2::uuid IS NULL OR f.last_scan_id = $2)
+		), eligible AS (
+			SELECT fs.id AS finding_id, cur.id AS sbom_id
+			FROM fs JOIN cur ON cur.version_id = fs.sbom_version AND (NOT fs.has_own OR cur.artifact = fs.identifier)
+		), matched AS (
+			SELECT e.finding_id, c.id AS component_id, true AS by_purl, c.direct, c.depth, c.scope
+			FROM eligible e JOIN fs ON fs.id = e.finding_id
+			JOIN sbom_components c ON c.sbom_id = e.sbom_id AND c.purl = fs.purl
+			WHERE fs.purl <> ''
+			UNION ALL
+			SELECT e.finding_id, c.id, c.purl = fs.purl, c.direct, c.depth, c.scope
+			FROM eligible e JOIN fs ON fs.id = e.finding_id
+			JOIN sbom_components c ON c.sbom_id = e.sbom_id AND lower(c.name) = lower(fs.package_name)
+			WHERE fs.package_name <> '' AND (fs.package_version = '' OR c.version = fs.package_version)
+		), best AS (
+			SELECT DISTINCT ON (finding_id) finding_id, direct, depth, scope
+			FROM matched
+			ORDER BY finding_id, by_purl DESC, (scope = 'dev') ASC, (scope = 'optional') ASC, depth ASC NULLS FIRST, component_id
+		)
+		SELECT fs.id, fs.severity, fs.epss, fs.kev, fs.malicious, b.direct, b.depth, b.scope, fs.maturity, fs.exposure,
+			project_priority_weights($1)
+		FROM fs JOIN best b ON b.finding_id = fs.id`
 
 	var scan *string
 	if scanID != "" {
