@@ -732,10 +732,14 @@ export const api = {
 	markDuplicate: (findingId, primaryId) => request('POST', `/findings/${findingId}/duplicate-of`, { body: { primary_id: primaryId } }),
 	/** @param {string} findingId */
 	unmarkDuplicate: (findingId) => request('DELETE', `/findings/${findingId}/duplicate-of`),
-	/** @param {string} projectId @param {Record<string, number>} weights */
+	/** @param {string} projectId @param {Record<string, number | boolean>} weights */
 	setPriorityWeights: (projectId, weights) => request('PUT', `/projects/${projectId}/priority-weights`, { body: weights }),
 	/** @param {string} projectId */
 	resetPriorityWeights: (projectId) => request('DELETE', `/projects/${projectId}/priority-weights`),
+	instancePriorityWeights: () => request('GET', '/priority-weights'),
+	/** @param {Record<string, number | boolean>} weights */
+	setInstancePriorityWeights: (weights) => request('PUT', '/priority-weights', { body: weights }),
+	resetInstancePriorityWeights: () => request('DELETE', '/priority-weights'),
 	/** @param {string} projectId @param {Record<string, any>} [filters] */
 	listFindings: (projectId, filters = {}) =>
 		request('GET', `/projects/${projectId}/findings`, { query: filters }),

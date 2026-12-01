@@ -1,0 +1,20 @@
+# Battle-test corpus: real repositories whose history is replayed into Xila.
+# Columns (tab-separated):
+#   name      project name in Xila and directory name under $BT_WORK
+#   repo      git URL
+#   since     earliest commit date to sample (YYYY-MM-DD)
+#   until     latest commit date to sample (YYYY-MM-DD, or "now")
+#   count     how many first-parent commits to sample, evenly spaced
+#   scanners  comma list: trivy grype osv-scanner sbom semgrep gitleaks checkov
+#   sast      opengrep rule directories (under opengrep-rules) for semgrep
+#
+# Deliberately vulnerable apps give known answers; the real-world apps
+# (gitea, paperless-ngx) give the messy shape real portfolios have.
+name	repo	since	until	count	scanners	sast
+nodegoat	https://github.com/OWASP/NodeGoat	2016-01-01	now	12	trivy,grype,osv-scanner,sbom,semgrep,gitleaks	javascript,generic,dockerfile
+juice-shop	https://github.com/juice-shop/juice-shop	2023-06-01	now	15	trivy,grype,osv-scanner,sbom,semgrep,gitleaks,checkov	javascript,typescript,generic,dockerfile,terraform
+webgoat	https://github.com/WebGoat/WebGoat	2021-01-01	now	12	trivy,grype,osv-scanner,sbom,semgrep,gitleaks	java,generic,dockerfile
+pygoat	https://github.com/adeyosemanputra/pygoat	2021-01-01	now	12	trivy,grype,osv-scanner,sbom,semgrep,gitleaks	python,generic,dockerfile
+terragoat	https://github.com/bridgecrewio/terragoat	2020-03-01	now	10	trivy,grype,osv-scanner,sbom,gitleaks,checkov	terraform
+gitea	https://github.com/go-gitea/gitea	2024-06-01	now	12	trivy,grype,osv-scanner,sbom,semgrep,gitleaks	go,generic,dockerfile
+paperless-ngx	https://github.com/paperless-ngx/paperless-ngx	2024-06-01	now	12	trivy,grype,osv-scanner,sbom,semgrep,gitleaks	python,typescript,generic,dockerfile

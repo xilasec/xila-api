@@ -2823,7 +2823,10 @@ paths:
       operationId: listProjectPriorityWeights
       tags: [Projects]
       summary: The project's priority weights
-      description: What the project's priorities are computed with, whether that's its own override (`custom`), and the defaults.
+      description: |
+        What the project's priorities are computed with (`weights`), the fields its
+        own override sets (`override`, `custom`), what the fields it leaves out
+        inherit (`defaults`: the instance weights) and the shipped defaults.
       parameters: [{ $ref: "#/components/parameters/ProjectID" }]
       responses:
         "200": { $ref: "#/components/responses/PriorityWeightsResult" }
@@ -2833,7 +2836,8 @@ paths:
       tags: [Projects]
       summary: Override the project's priority weights
       description: |
-        Owner. Fields left out keep their default. Discounts (`transitive`, `dev`,
+        Owner. Only the fields given are stored; the rest inherit the instance
+        weights (`GET /priority-weights`). Discounts (`transitive`, `dev`,
         `optional`, `isolated`) stay in (0, 1]; uplifts (`kev`, `weaponized`, `poc`,
         `internet`) stay at 1 or more; severities keep their order; and an exploited
         critical in a transitive dev dependency on an isolated asset must still
@@ -2852,10 +2856,47 @@ paths:
     delete:
       operationId: deleteProjectPriorityWeights
       tags: [Projects]
-      summary: Back to the default priority weights
+      summary: Back to the instance priority weights
       parameters: [{ $ref: "#/components/parameters/ProjectID" }]
       responses:
         "200": { $ref: "#/components/responses/PriorityWeightsResult" }
+        "403": { $ref: "#/components/responses/Error" }
+  /priority-weights:
+    get:
+      operationId: getInstancePriorityWeights
+      tags: [Projects]
+      summary: The instance priority weights
+      description: |
+        Admin. What every project's priorities are computed with unless it
+        overrides a field: the shipped defaults refined by the instance override.
+      responses:
+        "200": { $ref: "#/components/responses/PriorityWeightsResult" }
+        "403": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: putInstancePriorityWeights
+      tags: [Projects]
+      summary: Override the shipped priority weights for every project
+      description: |
+        Admin. Only the fields given are stored; the rest keep the shipped
+        default. The same rules as a project override apply, and the change is
+        refused if any project's own override would no longer be valid on top of
+        it. Every project's priorities are recomputed at once (`reprioritized`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PriorityWeights" }
+      responses:
+        "200": { $ref: "#/components/responses/PriorityWeightsResult" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteInstancePriorityWeights
+      tags: [Projects]
+      summary: Back to the shipped priority weights
+      responses:
+        "200": { $ref: "#/components/responses/PriorityWeightsResult" }
+        "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
 
   /projects/{projectID}/summary:
@@ -2906,6 +2947,8 @@ paths:
         - { $ref: "#/components/parameters/ScanUploadScanner" }
         - { $ref: "#/components/parameters/ScanUploadFormat" }
         - { $ref: "#/components/parameters/ScanUploadAssetId" }
+        - { $ref: "#/components/parameters/ScanUploadAsset" }
+        - { $ref: "#/components/parameters/ScanUploadAssetType" }
         - { $ref: "#/components/parameters/ScanUploadBranch" }
         - { $ref: "#/components/parameters/ScanUploadRelease" }
         - { $ref: "#/components/parameters/ScanUploadCommit" }
@@ -2913,6 +2956,7 @@ paths:
         - { $ref: "#/components/parameters/ScanUploadCloseMissing" }
         - { $ref: "#/components/parameters/ScanUploadForce" }
         - { $ref: "#/components/parameters/ScanUploadSplitAssets" }
+        - { $ref: "#/components/parameters/ScanUploadSourceRoot" }
       requestBody:
         required: true
         description: The raw scanner output.
@@ -3046,6 +3090,8 @@ paths:
         - { $ref: "#/components/parameters/ScanUploadScanner" }
         - { $ref: "#/components/parameters/ScanUploadFormat" }
         - { $ref: "#/components/parameters/ScanUploadAssetId" }
+        - { $ref: "#/components/parameters/ScanUploadAsset" }
+        - { $ref: "#/components/parameters/ScanUploadAssetType" }
         - { $ref: "#/components/parameters/ScanUploadBranch" }
         - { $ref: "#/components/parameters/ScanUploadRelease" }
         - { $ref: "#/components/parameters/ScanUploadCommit" }
@@ -3053,6 +3099,7 @@ paths:
         - { $ref: "#/components/parameters/ScanUploadCloseMissing" }
         - { $ref: "#/components/parameters/ScanUploadForce" }
         - { $ref: "#/components/parameters/ScanUploadSplitAssets" }
+        - { $ref: "#/components/parameters/ScanUploadSourceRoot" }
       requestBody:
         required: true
         description: The raw scanner output.
@@ -10609,6 +10656,23 @@ components:
       in: query
       description: Attribute the scan and its findings to an asset.
       schema: { type: string, format: uuid }
+    ScanUploadAsset:
+      name: asset
+      in: query
+      description: |
+        Instead of `asset_id`: the asset by identifier, created in the
+        project on first use (type `asset_type`). For a container image, its
+        repository without the tag (`registry.example.com/team/api`), so every
+        build of it is one asset. Each asset is its own auto-close scope (a
+        scan of one image never closes another's findings), and the same CVE
+        on two assets is two findings, never one another's duplicate. Not
+        with `asset_id` or `split_assets`.
+      schema: { type: string, maxLength: 1024 }
+    ScanUploadAssetType:
+      name: asset_type
+      in: query
+      description: With `asset`, its type.
+      schema: { allOf: [{ $ref: "#/components/schemas/AssetType" }], default: container_image }
     ScanUploadBranch:
       name: branch
       in: query
@@ -10653,6 +10717,15 @@ components:
         record the host), creating missing host assets. For multi-host network
         scans; not together with `asset_id`.
       schema: { type: boolean, default: false }
+    ScanUploadSourceRoot:
+      name: source_root
+      in: query
+      description: |
+        The directory the scanner ran in (the CI workspace or repository
+        checkout). Absolute file paths under it are stored relative to it, so
+        a finding keeps its identity, and its triage, when the checkout moves
+        to another directory or runner. `xila upload` sends it by default.
+      schema: { type: string, maxLength: 4096 }
     SbomUploadArtifact: { name: artifact, in: query, description: Overrides the SBOM's own subject name., schema: { type: string } }
     SbomUploadVersion: { name: version, in: query, description: The artifact's own version (not the project branch)., schema: { type: string } }
     SbomUploadBranch: { name: branch, in: query, description: The project branch this SBOM describes. Omit for the default version., schema: { type: string } }
@@ -10829,8 +10902,10 @@ components:
             type: object
             properties:
               weights: { $ref: "#/components/schemas/PriorityWeights" }
-              custom: { type: boolean, description: Whether the project overrides the defaults. }
+              custom: { type: boolean, description: Whether this level (the project, or the instance) sets an override. }
+              override: { type: object, additionalProperties: true, description: The fields this level's override sets. }
               defaults: { $ref: "#/components/schemas/PriorityWeights" }
+              shipped: { $ref: "#/components/schemas/PriorityWeights" }
               reprioritized: { type: integer, description: Findings whose priority changed (PUT / DELETE). }
     Watching:
       description: Whether you watch the project.
@@ -11464,6 +11539,14 @@ components:
         optional: { type: number, default: 0.5 }
         internet: { type: number, default: 1.25 }
         isolated: { type: number, default: 0.75 }
+        exploited_first:
+          type: boolean
+          default: false
+          description: |
+            Rank every exploited finding (on a KEV catalog, a malicious package, or
+            with a weaponized exploit) above every finding that isn't, whatever the
+            severities. Its priority is raised by the most a non-exploited finding
+            can reach (critical × max(1 + epss_slope, poc) × internet).
 
     Criticality:
       type: string
@@ -12322,6 +12405,7 @@ components:
             `null` for a scan with no raw report (manual findings, the OSV
             matcher) or where hashing failed. See `unchanged_of`.
         split_assets: { type: boolean, readOnly: true, description: The upload filed its findings under one host asset per machine. }
+        source_root: { type: string, readOnly: true, description: The directory the scanner ran in; absolute file paths under it were stored relative to it. }
         unchanged_of:
           type: [string, "null"]
           format: uuid

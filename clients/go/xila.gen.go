@@ -7762,10 +7762,16 @@ type PriorityWeights struct {
 
 	// EpssSlope The EPSS factor is 1 + epss_slope × EPSS.
 	EpssSlope *float32 `json:"epss_slope,omitempty"`
-	High      *float32 `json:"high,omitempty"`
-	Info      *float32 `json:"info,omitempty"`
-	Internet  *float32 `json:"internet,omitempty"`
-	Isolated  *float32 `json:"isolated,omitempty"`
+
+	// ExploitedFirst Rank every exploited finding (on a KEV catalog, a malicious package, or
+	// with a weaponized exploit) above every finding that isn't, whatever the
+	// severities. Its priority is raised by the most a non-exploited finding
+	// can reach (critical × max(1 + epss_slope, poc) × internet).
+	ExploitedFirst *bool    `json:"exploited_first,omitempty"`
+	High           *float32 `json:"high,omitempty"`
+	Info           *float32 `json:"info,omitempty"`
+	Internet       *float32 `json:"internet,omitempty"`
+	Isolated       *float32 `json:"isolated,omitempty"`
 
 	// Kev Multiplier of a finding on a KEV catalog.
 	Kev      *float32 `json:"kev,omitempty"`
@@ -8852,6 +8858,9 @@ type Scan struct {
 	ProjectId  *openapi_types.UUID `json:"project_id,omitempty"`
 	Scanner    *string             `json:"scanner,omitempty"`
 
+	// SourceRoot The directory the scanner ran in; absolute file paths under it were stored relative to it.
+	SourceRoot *string `json:"source_root,omitempty"`
+
 	// SplitAssets The upload filed its findings under one host asset per machine.
 	SplitAssets *bool       `json:"split_assets,omitempty"`
 	StartedAt   *time.Time  `json:"started_at,omitempty"`
@@ -9637,8 +9646,14 @@ type SbomUploadVersion = string
 // ScanID defines model for ScanID.
 type ScanID = openapi_types.UUID
 
+// ScanUploadAsset defines model for ScanUploadAsset.
+type ScanUploadAsset = string
+
 // ScanUploadAssetId defines model for ScanUploadAssetId.
 type ScanUploadAssetId = openapi_types.UUID
+
+// ScanUploadAssetType defines model for ScanUploadAssetType.
+type ScanUploadAssetType = AssetType
 
 // ScanUploadBranch defines model for ScanUploadBranch.
 type ScanUploadBranch = string
@@ -9663,6 +9678,9 @@ type ScanUploadRelease = string
 
 // ScanUploadScanner Example: trivy
 type ScanUploadScanner = string
+
+// ScanUploadSourceRoot defines model for ScanUploadSourceRoot.
+type ScanUploadSourceRoot = string
 
 // ScanUploadSplitAssets defines model for ScanUploadSplitAssets.
 type ScanUploadSplitAssets = bool
@@ -9732,14 +9750,20 @@ type IngestSettings struct {
 
 // PriorityWeightsResult defines model for PriorityWeightsResult.
 type PriorityWeightsResult struct {
-	// Custom Whether the project overrides the defaults.
+	// Custom Whether this level (the project
 	Custom *bool `json:"custom,omitempty"`
 
 	// Defaults The factors of a finding's priority (severity weight × exploitability × reachability × exposure).
 	Defaults *PriorityWeights `json:"defaults,omitempty"`
 
+	// Override The fields this level's override sets.
+	Override *map[string]interface{} `json:"override,omitempty"`
+
 	// Reprioritized Findings whose priority changed (PUT / DELETE).
 	Reprioritized *int `json:"reprioritized,omitempty"`
+
+	// Shipped The factors of a finding's priority (severity weight × exploitability × reachability × exposure).
+	Shipped *PriorityWeights `json:"shipped,omitempty"`
 
 	// Weights The factors of a finding's priority (severity weight × exploitability × reachability × exposure).
 	Weights *PriorityWeights `json:"weights,omitempty"`
@@ -11518,6 +11542,18 @@ type CreateProjectScanParams struct {
 	// AssetId Attribute the scan and its findings to an asset.
 	AssetId *ScanUploadAssetId `form:"asset_id,omitempty" json:"asset_id,omitempty"`
 
+	// Asset Instead of `asset_id`: the asset by identifier, created in the
+	// project on first use (type `asset_type`). For a container image, its
+	// repository without the tag (`registry.example.com/team/api`), so every
+	// build of it is one asset. Each asset is its own auto-close scope (a
+	// scan of one image never closes another's findings), and the same CVE
+	// on two assets is two findings, never one another's duplicate. Not
+	// with `asset_id` or `split_assets`.
+	Asset *ScanUploadAsset `form:"asset,omitempty" json:"asset,omitempty"`
+
+	// AssetType With `asset`, its type.
+	AssetType *ScanUploadAssetType `form:"asset_type,omitempty" json:"asset_type,omitempty"`
+
 	// Branch The branch this scan is of. Its findings live on that branch's version (created on first use). Omit for the default version.
 	Branch *ScanUploadBranch `form:"branch,omitempty" json:"branch,omitempty"`
 
@@ -11546,6 +11582,12 @@ type CreateProjectScanParams struct {
 	// record the host), creating missing host assets. For multi-host network
 	// scans; not together with `asset_id`.
 	SplitAssets *ScanUploadSplitAssets `form:"split_assets,omitempty" json:"split_assets,omitempty"`
+
+	// SourceRoot The directory the scanner ran in (the CI workspace or repository
+	// checkout). Absolute file paths under it are stored relative to it, so
+	// a finding keeps its identity, and its triage, when the checkout moves
+	// to another directory or runner. `xila upload` sends it by default.
+	SourceRoot *ScanUploadSourceRoot `form:"source_root,omitempty" json:"source_root,omitempty"`
 }
 
 // CreateProjectScanParamsFormat defines parameters for CreateProjectScan.
@@ -11841,6 +11883,18 @@ type CreateScanByProjectNameParams struct {
 	// AssetId Attribute the scan and its findings to an asset.
 	AssetId *ScanUploadAssetId `form:"asset_id,omitempty" json:"asset_id,omitempty"`
 
+	// Asset Instead of `asset_id`: the asset by identifier, created in the
+	// project on first use (type `asset_type`). For a container image, its
+	// repository without the tag (`registry.example.com/team/api`), so every
+	// build of it is one asset. Each asset is its own auto-close scope (a
+	// scan of one image never closes another's findings), and the same CVE
+	// on two assets is two findings, never one another's duplicate. Not
+	// with `asset_id` or `split_assets`.
+	Asset *ScanUploadAsset `form:"asset,omitempty" json:"asset,omitempty"`
+
+	// AssetType With `asset`, its type.
+	AssetType *ScanUploadAssetType `form:"asset_type,omitempty" json:"asset_type,omitempty"`
+
 	// Branch The branch this scan is of. Its findings live on that branch's version (created on first use). Omit for the default version.
 	Branch *ScanUploadBranch `form:"branch,omitempty" json:"branch,omitempty"`
 
@@ -11869,6 +11923,12 @@ type CreateScanByProjectNameParams struct {
 	// record the host), creating missing host assets. For multi-host network
 	// scans; not together with `asset_id`.
 	SplitAssets *ScanUploadSplitAssets `form:"split_assets,omitempty" json:"split_assets,omitempty"`
+
+	// SourceRoot The directory the scanner ran in (the CI workspace or repository
+	// checkout). Absolute file paths under it are stored relative to it, so
+	// a finding keeps its identity, and its triage, when the checkout moves
+	// to another directory or runner. `xila upload` sends it by default.
+	SourceRoot *ScanUploadSourceRoot `form:"source_root,omitempty" json:"source_root,omitempty"`
 }
 
 // CreateScanByProjectNameParamsFormat defines parameters for CreateScanByProjectName.
@@ -12300,6 +12360,9 @@ type PreviewPoliciesJSONRequestBody = Policy
 
 // PutPolicyJSONRequestBody defines body for PutPolicy for application/json ContentType.
 type PutPolicyJSONRequestBody = Policy
+
+// PutInstancePriorityWeightsJSONRequestBody defines body for PutInstancePriorityWeights for application/json ContentType.
+type PutInstancePriorityWeightsJSONRequestBody = PriorityWeights
 
 // UpdateProjectJSONRequestBody defines body for UpdateProject for application/json ContentType.
 type UpdateProjectJSONRequestBody UpdateProjectJSONBody
@@ -15696,6 +15759,43 @@ type ClientInterface interface {
 	// Corresponds with GET /portfolio/report (the `GetPortfolioReport` operationId).
 	GetPortfolioReport(ctx context.Context, params *GetPortfolioReportParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// DeleteInstancePriorityWeights Back to the shipped priority weights
+	//
+	// Corresponds with DELETE /priority-weights (the `DeleteInstancePriorityWeights` operationId).
+	DeleteInstancePriorityWeights(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetInstancePriorityWeights The instance priority weights
+	//
+	// Admin. What every project's priorities are computed with unless it
+	// overrides a field: the shipped defaults refined by the instance override.
+	//
+	// Corresponds with GET /priority-weights (the `GetInstancePriorityWeights` operationId).
+	GetInstancePriorityWeights(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutInstancePriorityWeightsWithBody Override the shipped priority weights for every project
+	//
+	// Admin. Only the fields given are stored; the rest keep the shipped
+	// default. The same rules as a project override apply, and the change is
+	// refused if any project's own override would no longer be valid on top of
+	// it. Every project's priorities are recomputed at once (`reprioritized`).
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /priority-weights (the `PutInstancePriorityWeights` operationId).
+	PutInstancePriorityWeightsWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PutInstancePriorityWeights Override the shipped priority weights for every project
+	//
+	// Admin. Only the fields given are stored; the rest keep the shipped
+	// default. The same rules as a project override apply, and the change is
+	// refused if any project's own override would no longer be valid on top of
+	// it. Every project's priorities are recomputed at once (`reprioritized`).
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /priority-weights (the `PutInstancePriorityWeights` operationId).
+	PutInstancePriorityWeights(ctx context.Context, body PutInstancePriorityWeightsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ListProjects List projects visible to you
 	//
 	// Corresponds with GET /projects (the `ListProjects` operationId).
@@ -16508,21 +16608,24 @@ type ClientInterface interface {
 	// Corresponds with GET /projects/{projectID}/policies (the `ListProjectPolicies` operationId).
 	ListProjectPolicies(ctx context.Context, projectID ProjectID, params *ListProjectPoliciesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// DeleteProjectPriorityWeights Back to the default priority weights
+	// DeleteProjectPriorityWeights Back to the instance priority weights
 	//
 	// Corresponds with DELETE /projects/{projectID}/priority-weights (the `DeleteProjectPriorityWeights` operationId).
 	DeleteProjectPriorityWeights(ctx context.Context, projectID ProjectID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListProjectPriorityWeights The project's priority weights
 	//
-	// What the project's priorities are computed with, whether that's its own override (`custom`), and the defaults.
+	// What the project's priorities are computed with (`weights`), the fields its
+	// own override sets (`override`, `custom`), what the fields it leaves out
+	// inherit (`defaults`: the instance weights) and the shipped defaults.
 	//
 	// Corresponds with GET /projects/{projectID}/priority-weights (the `ListProjectPriorityWeights` operationId).
 	ListProjectPriorityWeights(ctx context.Context, projectID ProjectID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// PutProjectPriorityWeightsWithBody Override the project's priority weights
 	//
-	// Owner. Fields left out keep their default. Discounts (`transitive`, `dev`,
+	// Owner. Only the fields given are stored; the rest inherit the instance
+	// weights (`GET /priority-weights`). Discounts (`transitive`, `dev`,
 	// `optional`, `isolated`) stay in (0, 1]; uplifts (`kev`, `weaponized`, `poc`,
 	// `internet`) stay at 1 or more; severities keep their order; and an exploited
 	// critical in a transitive dev dependency on an isolated asset must still
@@ -16536,7 +16639,8 @@ type ClientInterface interface {
 
 	// PutProjectPriorityWeights Override the project's priority weights
 	//
-	// Owner. Fields left out keep their default. Discounts (`transitive`, `dev`,
+	// Owner. Only the fields given are stored; the rest inherit the instance
+	// weights (`GET /priority-weights`). Discounts (`transitive`, `dev`,
 	// `optional`, `isolated`) stay in (0, 1]; uplifts (`kev`, `weaponized`, `poc`,
 	// `internet`) stay at 1 or more; severities keep their order; and an exploited
 	// critical in a transitive dev dependency on an isolated asset must still
@@ -25178,6 +25282,83 @@ func (c *Client) GetPortfolioReport(ctx context.Context, params *GetPortfolioRep
 	return c.Client.Do(req)
 }
 
+// DeleteInstancePriorityWeights Back to the shipped priority weights
+//
+// Corresponds with DELETE /priority-weights (the `DeleteInstancePriorityWeights` operationId).
+func (c *Client) DeleteInstancePriorityWeights(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteInstancePriorityWeightsRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetInstancePriorityWeights The instance priority weights
+//
+// Admin. What every project's priorities are computed with unless it
+// overrides a field: the shipped defaults refined by the instance override.
+//
+// Corresponds with GET /priority-weights (the `GetInstancePriorityWeights` operationId).
+func (c *Client) GetInstancePriorityWeights(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetInstancePriorityWeightsRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutInstancePriorityWeightsWithBody Override the shipped priority weights for every project
+//
+// Admin. Only the fields given are stored; the rest keep the shipped
+// default. The same rules as a project override apply, and the change is
+// refused if any project's own override would no longer be valid on top of
+// it. Every project's priorities are recomputed at once (`reprioritized`).
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /priority-weights (the `PutInstancePriorityWeights` operationId).
+func (c *Client) PutInstancePriorityWeightsWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutInstancePriorityWeightsRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PutInstancePriorityWeights Override the shipped priority weights for every project
+//
+// Admin. Only the fields given are stored; the rest keep the shipped
+// default. The same rules as a project override apply, and the change is
+// refused if any project's own override would no longer be valid on top of
+// it. Every project's priorities are recomputed at once (`reprioritized`).
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /priority-weights (the `PutInstancePriorityWeights` operationId).
+func (c *Client) PutInstancePriorityWeights(ctx context.Context, body PutInstancePriorityWeightsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPutInstancePriorityWeightsRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // ListProjects List projects visible to you
 //
 // Corresponds with GET /projects (the `ListProjects` operationId).
@@ -26780,7 +26961,7 @@ func (c *Client) ListProjectPolicies(ctx context.Context, projectID ProjectID, p
 	return c.Client.Do(req)
 }
 
-// DeleteProjectPriorityWeights Back to the default priority weights
+// DeleteProjectPriorityWeights Back to the instance priority weights
 //
 // Corresponds with DELETE /projects/{projectID}/priority-weights (the `DeleteProjectPriorityWeights` operationId).
 func (c *Client) DeleteProjectPriorityWeights(ctx context.Context, projectID ProjectID, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -26797,7 +26978,9 @@ func (c *Client) DeleteProjectPriorityWeights(ctx context.Context, projectID Pro
 
 // ListProjectPriorityWeights The project's priority weights
 //
-// What the project's priorities are computed with, whether that's its own override (`custom`), and the defaults.
+// What the project's priorities are computed with (`weights`), the fields its
+// own override sets (`override`, `custom`), what the fields it leaves out
+// inherit (`defaults`: the instance weights) and the shipped defaults.
 //
 // Corresponds with GET /projects/{projectID}/priority-weights (the `ListProjectPriorityWeights` operationId).
 func (c *Client) ListProjectPriorityWeights(ctx context.Context, projectID ProjectID, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -26814,7 +26997,8 @@ func (c *Client) ListProjectPriorityWeights(ctx context.Context, projectID Proje
 
 // PutProjectPriorityWeightsWithBody Override the project's priority weights
 //
-// Owner. Fields left out keep their default. Discounts (`transitive`, `dev`,
+// Owner. Only the fields given are stored; the rest inherit the instance
+// weights (`GET /priority-weights`). Discounts (`transitive`, `dev`,
 // `optional`, `isolated`) stay in (0, 1]; uplifts (`kev`, `weaponized`, `poc`,
 // `internet`) stay at 1 or more; severities keep their order; and an exploited
 // critical in a transitive dev dependency on an isolated asset must still
@@ -26838,7 +27022,8 @@ func (c *Client) PutProjectPriorityWeightsWithBody(ctx context.Context, projectI
 
 // PutProjectPriorityWeights Override the project's priority weights
 //
-// Owner. Fields left out keep their default. Discounts (`transitive`, `dev`,
+// Owner. Only the fields given are stored; the rest inherit the instance
+// weights (`GET /priority-weights`). Discounts (`transitive`, `dev`,
 // `optional`, `isolated`) stay in (0, 1]; uplifts (`kev`, `weaponized`, `poc`,
 // `internet`) stay at 1 or more; severities keep their order; and an exploited
 // critical in a transitive dev dependency on an isolated asset must still
@@ -43302,6 +43487,100 @@ func NewGetPortfolioReportRequest(server string, params *GetPortfolioReportParam
 	return req, nil
 }
 
+// NewDeleteInstancePriorityWeightsRequest constructs an http.Request for the DeleteInstancePriorityWeights method
+func NewDeleteInstancePriorityWeightsRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/priority-weights")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGetInstancePriorityWeightsRequest constructs an http.Request for the GetInstancePriorityWeights method
+func NewGetInstancePriorityWeightsRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/priority-weights")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewPutInstancePriorityWeightsRequest calls the generic PutInstancePriorityWeights builder with application/json body
+func NewPutInstancePriorityWeightsRequest(server string, body PutInstancePriorityWeightsJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPutInstancePriorityWeightsRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewPutInstancePriorityWeightsRequestWithBody constructs an http.Request for the PutInstancePriorityWeights method, with any body, and a specified content type
+func NewPutInstancePriorityWeightsRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/priority-weights")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewListProjectsRequest constructs an http.Request for the ListProjects method
 func NewListProjectsRequest(server string, params *ListProjectsParams) (*http.Request, error) {
 	var err error
@@ -48676,6 +48955,30 @@ func NewCreateProjectScanRequestWithBody(server string, projectID ProjectID, par
 
 		}
 
+		if params.Asset != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "asset", *params.Asset, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.AssetType != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "asset_type", *params.AssetType, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
 		if params.Branch != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "branch", *params.Branch, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
@@ -48751,6 +49054,18 @@ func NewCreateProjectScanRequestWithBody(server string, projectID ProjectID, par
 		if params.SplitAssets != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "split_assets", *params.SplitAssets, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.SourceRoot != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "source_root", *params.SourceRoot, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
 				return nil, err
 			} else {
 				for _, qp := range strings.Split(queryFrag, "&") {
@@ -52436,6 +52751,30 @@ func NewCreateScanByProjectNameRequestWithBody(server string, params *CreateScan
 
 		}
 
+		if params.Asset != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "asset", *params.Asset, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.AssetType != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "asset_type", *params.AssetType, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
 		if params.Branch != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "branch", *params.Branch, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
@@ -52511,6 +52850,18 @@ func NewCreateScanByProjectNameRequestWithBody(server string, params *CreateScan
 		if params.SplitAssets != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "split_assets", *params.SplitAssets, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.SourceRoot != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "source_root", *params.SourceRoot, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
 				return nil, err
 			} else {
 				for _, qp := range strings.Split(queryFrag, "&") {
@@ -60013,6 +60364,47 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /portfolio/report (the `GetPortfolioReport` operationId).
 	GetPortfolioReportWithResponse(ctx context.Context, params *GetPortfolioReportParams, reqEditors ...RequestEditorFn) (*GetPortfolioReportResponse, error)
 
+	// DeleteInstancePriorityWeightsWithResponse Back to the shipped priority weights
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /priority-weights (the `DeleteInstancePriorityWeights` operationId).
+	DeleteInstancePriorityWeightsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*DeleteInstancePriorityWeightsResponse, error)
+
+	// GetInstancePriorityWeightsWithResponse The instance priority weights
+	//
+	// Admin. What every project's priorities are computed with unless it
+	// overrides a field: the shipped defaults refined by the instance override.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /priority-weights (the `GetInstancePriorityWeights` operationId).
+	GetInstancePriorityWeightsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetInstancePriorityWeightsResponse, error)
+
+	// PutInstancePriorityWeightsWithBodyWithResponse Override the shipped priority weights for every project
+	//
+	// Admin. Only the fields given are stored; the rest keep the shipped
+	// default. The same rules as a project override apply, and the change is
+	// refused if any project's own override would no longer be valid on top of
+	// it. Every project's priorities are recomputed at once (`reprioritized`).
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /priority-weights (the `PutInstancePriorityWeights` operationId).
+	PutInstancePriorityWeightsWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutInstancePriorityWeightsResponse, error)
+
+	// PutInstancePriorityWeightsWithResponse Override the shipped priority weights for every project
+	//
+	// Admin. Only the fields given are stored; the rest keep the shipped
+	// default. The same rules as a project override apply, and the change is
+	// refused if any project's own override would no longer be valid on top of
+	// it. Every project's priorities are recomputed at once (`reprioritized`).
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /priority-weights (the `PutInstancePriorityWeights` operationId).
+	PutInstancePriorityWeightsWithResponse(ctx context.Context, body PutInstancePriorityWeightsJSONRequestBody, reqEditors ...RequestEditorFn) (*PutInstancePriorityWeightsResponse, error)
+
 	// ListProjectsWithResponse List projects visible to you
 	//
 	// Returns a wrapper object for the known response body format(s).
@@ -60911,7 +61303,7 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /projects/{projectID}/policies (the `ListProjectPolicies` operationId).
 	ListProjectPoliciesWithResponse(ctx context.Context, projectID ProjectID, params *ListProjectPoliciesParams, reqEditors ...RequestEditorFn) (*ListProjectPoliciesResponse, error)
 
-	// DeleteProjectPriorityWeightsWithResponse Back to the default priority weights
+	// DeleteProjectPriorityWeightsWithResponse Back to the instance priority weights
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -60920,7 +61312,9 @@ type ClientWithResponsesInterface interface {
 
 	// ListProjectPriorityWeightsWithResponse The project's priority weights
 	//
-	// What the project's priorities are computed with, whether that's its own override (`custom`), and the defaults.
+	// What the project's priorities are computed with (`weights`), the fields its
+	// own override sets (`override`, `custom`), what the fields it leaves out
+	// inherit (`defaults`: the instance weights) and the shipped defaults.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -60929,7 +61323,8 @@ type ClientWithResponsesInterface interface {
 
 	// PutProjectPriorityWeightsWithBodyWithResponse Override the project's priority weights
 	//
-	// Owner. Fields left out keep their default. Discounts (`transitive`, `dev`,
+	// Owner. Only the fields given are stored; the rest inherit the instance
+	// weights (`GET /priority-weights`). Discounts (`transitive`, `dev`,
 	// `optional`, `isolated`) stay in (0, 1]; uplifts (`kev`, `weaponized`, `poc`,
 	// `internet`) stay at 1 or more; severities keep their order; and an exploited
 	// critical in a transitive dev dependency on an isolated asset must still
@@ -60943,7 +61338,8 @@ type ClientWithResponsesInterface interface {
 
 	// PutProjectPriorityWeightsWithResponse Override the project's priority weights
 	//
-	// Owner. Fields left out keep their default. Discounts (`transitive`, `dev`,
+	// Owner. Only the fields given are stored; the rest inherit the instance
+	// weights (`GET /priority-weights`). Discounts (`transitive`, `dev`,
 	// `optional`, `isolated`) stay in (0, 1]; uplifts (`kev`, `weaponized`, `poc`,
 	// `internet`) stay at 1 or more; severities keep their order; and an exploited
 	// critical in a transitive dev dependency on an isolated asset must still
@@ -75971,6 +76367,164 @@ func (r GetPortfolioReportResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r GetPortfolioReportResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type DeleteInstancePriorityWeightsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PriorityWeightsResult
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r DeleteInstancePriorityWeightsResponse) GetJSON200() *PriorityWeightsResult {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r DeleteInstancePriorityWeightsResponse) GetJSON400() *Error {
+	return r.JSON400
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r DeleteInstancePriorityWeightsResponse) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetBody returns the raw response body bytes
+func (r DeleteInstancePriorityWeightsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteInstancePriorityWeightsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteInstancePriorityWeightsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DeleteInstancePriorityWeightsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetInstancePriorityWeightsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PriorityWeightsResult
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetInstancePriorityWeightsResponse) GetJSON200() *PriorityWeightsResult {
+	return r.JSON200
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r GetInstancePriorityWeightsResponse) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetBody returns the raw response body bytes
+func (r GetInstancePriorityWeightsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetInstancePriorityWeightsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetInstancePriorityWeightsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetInstancePriorityWeightsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type PutInstancePriorityWeightsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *PriorityWeightsResult
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r PutInstancePriorityWeightsResponse) GetJSON200() *PriorityWeightsResult {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r PutInstancePriorityWeightsResponse) GetJSON400() *Error {
+	return r.JSON400
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r PutInstancePriorityWeightsResponse) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetBody returns the raw response body bytes
+func (r PutInstancePriorityWeightsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PutInstancePriorityWeightsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PutInstancePriorityWeightsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PutInstancePriorityWeightsResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -95194,6 +95748,71 @@ func (c *ClientWithResponses) GetPortfolioReportWithResponse(ctx context.Context
 	return ParseGetPortfolioReportResponse(rsp)
 }
 
+// DeleteInstancePriorityWeightsWithResponse Back to the shipped priority weights
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /priority-weights (the `DeleteInstancePriorityWeights` operationId).
+func (c *ClientWithResponses) DeleteInstancePriorityWeightsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*DeleteInstancePriorityWeightsResponse, error) {
+	rsp, err := c.DeleteInstancePriorityWeights(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteInstancePriorityWeightsResponse(rsp)
+}
+
+// GetInstancePriorityWeightsWithResponse The instance priority weights
+//
+// Admin. What every project's priorities are computed with unless it
+// overrides a field: the shipped defaults refined by the instance override.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /priority-weights (the `GetInstancePriorityWeights` operationId).
+func (c *ClientWithResponses) GetInstancePriorityWeightsWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetInstancePriorityWeightsResponse, error) {
+	rsp, err := c.GetInstancePriorityWeights(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetInstancePriorityWeightsResponse(rsp)
+}
+
+// PutInstancePriorityWeightsWithBodyWithResponse Override the shipped priority weights for every project
+//
+// Admin. Only the fields given are stored; the rest keep the shipped
+// default. The same rules as a project override apply, and the change is
+// refused if any project's own override would no longer be valid on top of
+// it. Every project's priorities are recomputed at once (`reprioritized`).
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /priority-weights (the `PutInstancePriorityWeights` operationId).
+func (c *ClientWithResponses) PutInstancePriorityWeightsWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PutInstancePriorityWeightsResponse, error) {
+	rsp, err := c.PutInstancePriorityWeightsWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutInstancePriorityWeightsResponse(rsp)
+}
+
+// PutInstancePriorityWeightsWithResponse Override the shipped priority weights for every project
+//
+// Admin. Only the fields given are stored; the rest keep the shipped
+// default. The same rules as a project override apply, and the change is
+// refused if any project's own override would no longer be valid on top of
+// it. Every project's priorities are recomputed at once (`reprioritized`).
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /priority-weights (the `PutInstancePriorityWeights` operationId).
+func (c *ClientWithResponses) PutInstancePriorityWeightsWithResponse(ctx context.Context, body PutInstancePriorityWeightsJSONRequestBody, reqEditors ...RequestEditorFn) (*PutInstancePriorityWeightsResponse, error) {
+	rsp, err := c.PutInstancePriorityWeights(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePutInstancePriorityWeightsResponse(rsp)
+}
+
 // ListProjectsWithResponse List projects visible to you
 //
 // Returns a wrapper object for the known response body format(s).
@@ -96566,7 +97185,7 @@ func (c *ClientWithResponses) ListProjectPoliciesWithResponse(ctx context.Contex
 	return ParseListProjectPoliciesResponse(rsp)
 }
 
-// DeleteProjectPriorityWeightsWithResponse Back to the default priority weights
+// DeleteProjectPriorityWeightsWithResponse Back to the instance priority weights
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -96581,7 +97200,9 @@ func (c *ClientWithResponses) DeleteProjectPriorityWeightsWithResponse(ctx conte
 
 // ListProjectPriorityWeightsWithResponse The project's priority weights
 //
-// What the project's priorities are computed with, whether that's its own override (`custom`), and the defaults.
+// What the project's priorities are computed with (`weights`), the fields its
+// own override sets (`override`, `custom`), what the fields it leaves out
+// inherit (`defaults`: the instance weights) and the shipped defaults.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -96596,7 +97217,8 @@ func (c *ClientWithResponses) ListProjectPriorityWeightsWithResponse(ctx context
 
 // PutProjectPriorityWeightsWithBodyWithResponse Override the project's priority weights
 //
-// Owner. Fields left out keep their default. Discounts (`transitive`, `dev`,
+// Owner. Only the fields given are stored; the rest inherit the instance
+// weights (`GET /priority-weights`). Discounts (`transitive`, `dev`,
 // `optional`, `isolated`) stay in (0, 1]; uplifts (`kev`, `weaponized`, `poc`,
 // `internet`) stay at 1 or more; severities keep their order; and an exploited
 // critical in a transitive dev dependency on an isolated asset must still
@@ -96616,7 +97238,8 @@ func (c *ClientWithResponses) PutProjectPriorityWeightsWithBodyWithResponse(ctx 
 
 // PutProjectPriorityWeightsWithResponse Override the project's priority weights
 //
-// Owner. Fields left out keep their default. Discounts (`transitive`, `dev`,
+// Owner. Only the fields given are stored; the rest inherit the instance
+// weights (`GET /priority-weights`). Discounts (`transitive`, `dev`,
 // `optional`, `isolated`) stay in (0, 1]; uplifts (`kev`, `weaponized`, `poc`,
 // `internet`) stay at 1 or more; severities keep their order; and an exploited
 // critical in a transitive dev dependency on an isolated asset must still
@@ -109398,6 +110021,119 @@ func ParseGetPortfolioReportResponse(rsp *http.Response) (*GetPortfolioReportRes
 	response := &GetPortfolioReportResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	return response, nil
+}
+
+// ParseDeleteInstancePriorityWeightsResponse parses an HTTP response from a DeleteInstancePriorityWeightsWithResponse call
+func ParseDeleteInstancePriorityWeightsResponse(rsp *http.Response) (*DeleteInstancePriorityWeightsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteInstancePriorityWeightsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PriorityWeightsResult
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetInstancePriorityWeightsResponse parses an HTTP response from a GetInstancePriorityWeightsWithResponse call
+func ParseGetInstancePriorityWeightsResponse(rsp *http.Response) (*GetInstancePriorityWeightsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetInstancePriorityWeightsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PriorityWeightsResult
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParsePutInstancePriorityWeightsResponse parses an HTTP response from a PutInstancePriorityWeightsWithResponse call
+func ParsePutInstancePriorityWeightsResponse(rsp *http.Response) (*PutInstancePriorityWeightsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PutInstancePriorityWeightsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest PriorityWeightsResult
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
 	}
 
 	return response, nil

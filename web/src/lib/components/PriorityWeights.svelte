@@ -1,14 +1,21 @@
 <script>
-	// A project's priority weights (owner): the factors of severity ×
-	// exploitability × reachability × exposure. Empty fields keep the default;
-	// the API refuses an override that would let a discount raise a priority
-	// or bury an exploited critical under a quiet medium.
+	// Priority weights: the factors of severity × exploitability ×
+	// reachability × exposure, plus "exploited first". With projectId, a
+	// project's override (owner): empty fields inherit the instance weights.
+	// Without it, the instance override (admin): empty fields keep the
+	// shipped defaults. The API refuses an override that would let a discount
+	// raise a priority or bury an exploited critical under a quiet medium.
 	import { api, ApiError, errorMessage } from '#lib/api.js';
 	import { notify } from '#lib/stores.js';
 	import { t } from '#lib/i18n.js';
 
-	/** @type {{ projectId: string }} */
-	let { projectId } = $props();
+	/** @type {{ projectId?: string }} */
+	let { projectId = '' } = $props();
+
+	const load = () => (projectId ? api.priorityWeights(projectId) : api.instancePriorityWeights());
+	/** @param {Record<string, number | boolean>} body */
+	const store = (body) => (projectId ? api.setPriorityWeights(projectId, body) : api.setInstancePriorityWeights(body));
+	const clear = () => (projectId ? api.resetPriorityWeights(projectId) : api.resetInstancePriorityWeights());
 
 	/** @type {{ key: string, label: import('#lib/i18n.js').MessageKey }[][]} */
 	const GROUPS = [
@@ -37,6 +44,8 @@
 	let data = $state(/** @type {any} */ (null));
 	/** @type {Record<string, string | number>} */
 	let form = $state({});
+	// '' inherits, 'on' / 'off' override.
+	let exploitedFirst = $state('');
 	let busy = $state(false);
 	let forbidden = $state(false);
 
@@ -45,17 +54,22 @@
 		data = d;
 		/** @type {Record<string, string | number>} */
 		const f = {};
+		const own = d.override ?? {};
 		for (const group of GROUPS) {
 			for (const { key } of group) {
-				f[key] = d.custom && d.weights[key] !== d.defaults[key] ? d.weights[key] : '';
+				f[key] = typeof own[key] === 'number' ? own[key] : '';
 			}
 		}
 		form = f;
+		exploitedFirst = typeof own.exploited_first === 'boolean' ? (own.exploited_first ? 'on' : 'off') : '';
 	}
 
 	$effect(() => {
 		projectId;
-		api.priorityWeights(projectId).then(show).catch((err) => notify(errorMessage(err)));
+		load().then(show).catch((err) => {
+			if (err instanceof ApiError && err.status === 403) forbidden = true;
+			notify(errorMessage(err));
+		});
 	});
 
 	/** @param {SubmitEvent} e */
@@ -63,12 +77,13 @@
 		e.preventDefault();
 		busy = true;
 		try {
-			/** @type {Record<string, number>} */
+			/** @type {Record<string, number | boolean>} */
 			const body = {};
 			for (const [k, v] of Object.entries(form)) {
 				if (v !== '' && v !== null) body[k] = Number(v);
 			}
-			const res = await api.setPriorityWeights(projectId, body);
+			if (exploitedFirst) body.exploited_first = exploitedFirst === 'on';
+			const res = await store(body);
 			show(res);
 			notify($t('pw.saved', { count: res.reprioritized ?? 0 }), 'success');
 		} catch (err) {
@@ -82,7 +97,7 @@
 	async function reset() {
 		busy = true;
 		try {
-			const res = await api.resetPriorityWeights(projectId);
+			const res = await clear();
 			show(res);
 			notify($t('pw.saved', { count: res.reprioritized ?? 0 }), 'success');
 		} catch (err) {
@@ -96,7 +111,16 @@
 {#if data}
 	<form onsubmit={save} class="bg-base-100 rounded-box shadow-sm p-4 max-w-3xl mt-6">
 		<h3 class="font-semibold">{$t('pw.title')} {#if data.custom}<span class="badge badge-info badge-sm">{$t('pw.custom')}</span>{/if}</h3>
-		<p class="text-xs text-base-content/60 mb-3">{$t('pw.intro')}</p>
+		<p class="text-xs text-base-content/60 mb-3">{projectId ? $t('pw.intro') : $t('pw.introInstance')}</p>
+		<label class="form-control max-w-md mb-2">
+			<span class="label-text text-xs font-semibold">{$t('pw.exploitedFirst')}</span>
+			<select bind:value={exploitedFirst} disabled={forbidden} class="select select-bordered select-xs">
+				<option value="">{$t('pw.inherit', { value: data.defaults.exploited_first ? $t('pw.on') : $t('pw.off') })}</option>
+				<option value="on">{$t('pw.on')}</option>
+				<option value="off">{$t('pw.off')}</option>
+			</select>
+			<span class="label-text-alt text-base-content/60 mt-1">{$t('pw.exploitedFirstHelp')}</span>
+		</label>
 		{#each GROUPS as group, gi}
 			<div class="text-xs font-semibold text-base-content/60 mt-2 mb-1">
 				{gi === 0 ? $t('pw.severity') : gi === 1 ? $t('pw.exploitability') : $t('pw.reachExposure')}

@@ -62,3 +62,42 @@ func TestWeightsValidate(t *testing.T) {
 		}
 	}
 }
+
+// ExploitedFirst lifts every exploited finding (KEV, malicious, weaponized)
+// above every finding that isn't, whatever the severities; off (the shipped
+// default) exploitation only multiplies. The battle-test case: a KEV high
+// with EPSS 0.98 ranked below a critical that isn't exploited.
+func TestExploitedFirst(t *testing.T) {
+	direct := true
+	shipped := Reachability{Direct: &direct, Scope: DepScopeRuntime}
+	kevHigh := Exploitability{KEV: true, EPSS: 0.98}
+	quietCritical := Exploitability{EPSS: 0.25}
+
+	w := DefaultWeights
+	if a, b := w.Priority(SeverityHigh, kevHigh, shipped, ExposureUnknown), w.Priority(SeverityCritical, quietCritical, shipped, ExposureUnknown); a != 21 || b != 22.5 {
+		t.Fatalf("defaults: KEV high %v, quiet critical %v; want 21 and 22.5", a, b)
+	}
+
+	w.ExploitedFirst = true
+	band := 15 * 3 * 1.25 // critical × (1 + epss slope) × internet: the most a non-exploited finding reaches
+	if got := w.Priority(SeverityHigh, kevHigh, shipped, ExposureUnknown); got != 21+band {
+		t.Errorf("exploited first: KEV high = %v, want %v", got, 21+band)
+	}
+	// The weakest exploited finding still beats the strongest one that isn't.
+	weakest := w.Priority(SeverityLow, Exploitability{Maturity: ExploitWeaponized},
+		Reachability{Direct: new(bool), Scope: DepScopeDev}, ExposureIsolated)
+	strongest := w.Priority(SeverityCritical, Exploitability{EPSS: 1, Maturity: ExploitPoC}, shipped, ExposureInternet)
+	if weakest <= strongest {
+		t.Errorf("weaponized low in a dev dependency (%v) must outrank the top non-exploited critical (%v)", weakest, strongest)
+	}
+	// Within each band the usual order holds, and info stays 0.
+	if a, b := w.Priority(SeverityCritical, Exploitability{KEV: true}, shipped, ExposureUnknown), w.Priority(SeverityHigh, Exploitability{KEV: true}, shipped, ExposureUnknown); a <= b {
+		t.Errorf("KEV critical (%v) must outrank KEV high (%v)", a, b)
+	}
+	if got := w.Priority(SeverityInfo, Exploitability{KEV: true}, shipped, ExposureUnknown); got != 0 {
+		t.Errorf("KEV info = %v, want 0", got)
+	}
+	if got := w.Priority(SeverityCritical, quietCritical, shipped, ExposureUnknown); got != 22.5 {
+		t.Errorf("non-exploited critical = %v, want 22.5 (unchanged by the option)", got)
+	}
+}

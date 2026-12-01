@@ -1187,15 +1187,25 @@ KEV = 45` outranks a quiet `critical = 15`. Enrichment runs on a schedule and on
 demand via `POST /enrich`. List findings with `?sort=priority` to work the backlog
 exploit-first.
 
-Per-project priority weights: a project owner can override the factors
-(`PUT /projects/{id}/priority-weights`, or the Gate tab): the severity weights,
-the KEV multiplier, the EPSS slope, the exploit floors, the reachability
-discounts and the exposure factors. Fields left out keep their default. The
-override is validated so discounts stay in (0, 1], uplifts stay at 1 or more,
-severities keep their order, and an exploited critical in a transitive dev
-dependency on an isolated asset still outranks a quiet medium on an
-internet-facing one. Saving re-ranks the project's findings at once; `DELETE`
-returns to the defaults.
+Priority weights come in three layers. Xila ships defaults (critical 15, high 7,
+medium 3, low 1; KEV ×3; …). An instance admin can override any of them for
+every project (`PUT /priority-weights`, or Settings → Priority weights), and a
+project owner can refine any field for their project
+(`PUT /projects/{id}/priority-weights`, or the Gate tab). Each layer stores only
+the fields it sets, so a field a project leaves out follows the instance value,
+and one the instance leaves out keeps the shipped default. The factors are the
+severity weights, the KEV multiplier, the EPSS slope, the exploit floors, the
+reachability discounts, the exposure factors, and the **exploited first**
+option. Exploited first is off by default; when on, every exploited finding (on
+a KEV catalog, a malicious package, or with a weaponized exploit) ranks above
+every finding that isn't, whatever the severities, by adding the most a
+non-exploited finding can reach (critical × max(1 + epss_slope, poc) ×
+internet) to its priority. Every override is validated so discounts stay in
+(0, 1], uplifts stay at 1 or more, severities keep their order, and an exploited
+critical in a transitive dev dependency on an isolated asset still outranks a
+quiet medium on an internet-facing one. An instance change that would make a
+project's override invalid is refused, naming the project. Saving re-ranks the
+affected findings at once; `DELETE` returns to the layer below.
 
 KEV catalogs. Each enrichment run downloads the catalogs in `KEV_SOURCES`:
 
@@ -2368,6 +2378,7 @@ parsers are selected by `?scanner=`:
 | JFrog Xray | `jfrog-xray` | Unified vulnerabilities JSON | SCA |
 | AWS Inspector2 | `aws-inspector2` | `aws inspector2 list-findings` | cloud / container |
 | AWS Security Hub | `aws-security-hub` | `aws securityhub get-findings` (ASFF) | cloud |
+| Google Security Command Center | `gcp-scc` | `gcloud scc findings list --format=json` | cloud |
 | Tenable Nessus | `nessus` | `.nessus` XML or CSV export | DAST (network) |
 | OpenVAS / Greenbone | `openvas` | XML report | DAST (network) |
 | Qualys VM | `qualys` | scan report XML or CSV | DAST (network) |
@@ -2919,6 +2930,7 @@ a warning, and the running keys stay.
 | `DB_JOB_STATEMENT_TIMEOUT`    | `15m`                | statement cap for the metric snapshot job, which runs on a 2-connection pool of its own |
 | `HTTP_READ_TIMEOUT` / `_WRITE_TIMEOUT` / `_IDLE_TIMEOUT` | `15s`/`30s`/`60s` | server timeouts |
 | `HTTP_BODY_LIMIT_MB`          | `32`                 | max upload size (scans/SBOMs)           |
+| `HTTP_DECOMPRESSED_BODY_LIMIT_MB` | `256`           | max size of a compressed (`Content-Encoding: gzip`…) body once decompressed; `xila upload` gzips |
 | `JWT_SECRET`                  | dev-only fallback    | **Must be a strong value in production (boot fails otherwise).** |
 | `JWT_TTL`                     | `24h`                | Go duration                             |
 | `REAUTH_WINDOW`               | `10m`                | how recently a session must have signed in to create an API token (`0` = no check) |
@@ -3136,6 +3148,14 @@ it names, created on first sight and reused by later scans, so exposure,
 relations and per-asset views work per machine. Findings that name no host stay
 on the project. Auto-close still treats the whole scan as one target: a host's
 finding the next scan no longer reports is closed.
+
+Several images in one project. Name each scan's image with `asset`
+(`xila upload --asset registry.example.com/team/api`; `asset_type`, default
+`container_image`): the asset is created on first use and reused after. Name
+the image without its tag, so every build of it is one asset. Each asset is its
+own auto-close scope (a scan of one image never closes another's findings, and
+a rebuild that dropped a vulnerable package closes that image's finding), and
+the same CVE in two images is two findings, never one another's duplicate.
 
 ### Backpressure & queue visibility
 

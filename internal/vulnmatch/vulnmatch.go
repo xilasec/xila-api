@@ -92,11 +92,20 @@ type target struct{ project, version string }
 // internal component's name never reaches an online one, M13 13.11), and
 // CPEs of purl-less external components for NVD. A key internal in any row
 // counts as internal; an internal CPE-only component is asked of no one.
+//
+// A purl without a version is asked of no source either. An unknown version
+// is not "every version": OSV answers a versionless query with every advisory
+// the package ever had, so one unresolved Maven property would report all of
+// jackson-databind's history as open. Unknown facts never match (the policy
+// engine's rule, and NormalizeCPE's for a wildcard CPE version).
 func partitionKeys(components []sbom.SnapshotComponent) (purls, internalPurls, cpes []string) {
 	internal := map[string]bool{}
 	isPurl := map[string]bool{}
 	var keys []string
 	for _, c := range components {
+		if c.Purl != "" && !purlHasVersion(c.Purl) {
+			continue
+		}
 		key := c.MatchKey()
 		if _, seen := internal[key]; !seen {
 			keys = append(keys, key)
@@ -116,6 +125,14 @@ func partitionKeys(components []sbom.SnapshotComponent) (purls, internalPurls, c
 		}
 	}
 	return purls, internalPurls, cpes
+}
+
+// purlHasVersion reports whether a purl names one version of its package. An
+// unparsable purl counts as versioned: the sources decide what to do with it,
+// as before.
+func purlHasVersion(raw string) bool {
+	p, ok := parsePurl(raw)
+	return !ok || p.Version != ""
 }
 
 // queryInternal adds the private sources' answers for the internal purls to

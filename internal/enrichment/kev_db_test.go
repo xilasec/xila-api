@@ -103,6 +103,16 @@ func TestKEVCatalogsOnFindings(t *testing.T) {
 	}
 	check("first sync")
 
+	// Within kevFreshFor a catalog is not downloaded again (ENISA's API
+	// refuses a client that pages through it on every run).
+	if res, err = svc.Enrich(ctx); err != nil || len(res.KEV) != 0 {
+		t.Errorf("re-run right away = %+v, %v; want no catalog fetched", res, err)
+	}
+	check("fresh catalogs reused")
+	if _, err := pool.Exec(ctx, `UPDATE kev_catalogs SET synced_at = now() - interval '1 hour'`); err != nil {
+		t.Fatal(err)
+	}
+
 	enisaDown.Store(true)
 	res, err = svc.Enrich(ctx)
 	if err != nil {

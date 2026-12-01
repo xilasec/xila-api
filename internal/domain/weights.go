@@ -1,9 +1,11 @@
 package domain
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 )
 
 // Weights are the factors of a finding's priority. A project can override
@@ -33,6 +35,13 @@ type Weights struct {
 	// Internet / Isolated are the exposure factors (internal and unknown are 1).
 	Internet float64 `json:"internet"`
 	Isolated float64 `json:"isolated"`
+	// ExploitedFirst ranks every exploited finding (on a KEV catalog, a
+	// malicious package, or with a weaponized exploit) above every finding
+	// that isn't, whatever the severities: the CISA BOD 22-01 reading, where
+	// exploitation in the wild outweighs a scanner's severity. Off by default:
+	// then exploitation multiplies severity like the other factors, and an
+	// exploited high can rank below a quiet critical.
+	ExploitedFirst bool `json:"exploited_first"`
 }
 
 // DefaultWeights are the factors when a project sets none (see Priority).
@@ -55,6 +64,57 @@ func WeightsFromJSON(raw []byte) Weights {
 		return DefaultWeights
 	}
 	return w
+}
+
+// MergeWeightsJSON overlays stored overrides key by key, later layers
+// winning (the instance override, then a project's): the Go twin of the SQL
+// function project_priority_weights. nil when no layer sets anything. A layer
+// that isn't a JSON object is skipped.
+func MergeWeightsJSON(layers ...[]byte) []byte {
+	merged := map[string]json.RawMessage{}
+	for _, raw := range layers {
+		var m map[string]json.RawMessage
+		if len(raw) == 0 || json.Unmarshal(raw, &m) != nil {
+			continue
+		}
+		maps.Copy(merged, m)
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+	out, err := json.Marshal(merged)
+	if err != nil {
+		return nil
+	}
+	return out
+}
+
+// ParseWeightsOverride reads an override as a client sends it (only the
+// fields to change) on top of base, the weights it refines. It returns the
+// override to store, holding just the fields given (nil when none, i.e. back
+// to base), and the weights that result, which the caller validates. An
+// unknown field is an error, so a typo can't silently do nothing.
+func ParseWeightsOverride(body []byte, base Weights) (stored []byte, effective Weights, err error) {
+	effective = base
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&effective); err != nil {
+		return nil, base, fmt.Errorf("invalid priority weights: %w", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return nil, base, fmt.Errorf("invalid priority weights: %w", err)
+	}
+	for k, v := range fields {
+		if string(v) == "null" {
+			delete(fields, k)
+		}
+	}
+	if len(fields) == 0 {
+		return nil, effective, nil
+	}
+	stored, err = json.Marshal(fields)
+	return stored, effective, err
 }
 
 // Validate checks the invariants an override must keep.
@@ -97,6 +157,20 @@ func (w Weights) Validate() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// Exploited reports whether x counts as exploited for ExploitedFirst.
+func (x Exploitability) Exploited() bool {
+	return x.KEV || x.Malicious || x.Maturity == ExploitWeaponized
+}
+
+// exploitedBand is what ExploitedFirst adds to an exploited finding's
+// priority: the highest priority a finding that isn't exploited can reach (a
+// critical at the top of the EPSS scale or with a public PoC, fully
+// reachable, on an internet-facing asset), so the two bands never overlap and
+// each keeps its own ordering.
+func (w Weights) exploitedBand() float64 {
+	return w.Critical * max(1+w.EPSSSlope, w.PoC) * max(1, w.Internet)
 }
 
 // SeverityWeight is a severity's base weight under w.
@@ -162,12 +236,22 @@ func (w Weights) Exposure(e Exposure) float64 {
 // installs it (install scripts run for dev and transitive dependencies too),
 // whether or not that machine is reachable from outside. An exposure uplift
 // still applies.
+//
+// With ExploitedFirst an exploited finding is lifted by exploitedBand above
+// every finding that isn't (a zero-weight severity stays 0: info is not a
+// risk to rank).
 func (w Weights) Priority(sev Severity, x Exploitability, reach Reachability, exp Exposure) float64 {
 	if w == (Weights{}) {
 		w = DefaultWeights
 	}
+	var p float64
 	if x.Malicious {
-		return w.SeverityWeight(sev) * w.Exploitability(x) * max(1, w.Exposure(exp))
+		p = w.SeverityWeight(sev) * w.Exploitability(x) * max(1, w.Exposure(exp))
+	} else {
+		p = w.SeverityWeight(sev) * w.Exploitability(x) * w.Reachability(reach) * w.Exposure(exp)
 	}
-	return w.SeverityWeight(sev) * w.Exploitability(x) * w.Reachability(reach) * w.Exposure(exp)
+	if w.ExploitedFirst && p > 0 && x.Exploited() {
+		p += w.exploitedBand()
+	}
+	return p
 }

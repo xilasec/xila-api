@@ -2187,12 +2187,15 @@ export interface paths {
         };
         /**
          * The project's priority weights
-         * @description What the project's priorities are computed with, whether that's its own override (`custom`), and the defaults.
+         * @description What the project's priorities are computed with (`weights`), the fields its
+         *     own override sets (`override`, `custom`), what the fields it leaves out
+         *     inherit (`defaults`: the instance weights) and the shipped defaults.
          */
         get: operations["listProjectPriorityWeights"];
         /**
          * Override the project's priority weights
-         * @description Owner. Fields left out keep their default. Discounts (`transitive`, `dev`,
+         * @description Owner. Only the fields given are stored; the rest inherit the instance
+         *     weights (`GET /priority-weights`). Discounts (`transitive`, `dev`,
          *     `optional`, `isolated`) stay in (0, 1]; uplifts (`kev`, `weaponized`, `poc`,
          *     `internet`) stay at 1 or more; severities keep their order; and an exploited
          *     critical in a transitive dev dependency on an isolated asset must still
@@ -2201,8 +2204,37 @@ export interface paths {
          */
         put: operations["putProjectPriorityWeights"];
         post?: never;
-        /** Back to the default priority weights */
+        /** Back to the instance priority weights */
         delete: operations["deleteProjectPriorityWeights"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/priority-weights": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The instance priority weights
+         * @description Admin. What every project's priorities are computed with unless it
+         *     overrides a field: the shipped defaults refined by the instance override.
+         */
+        get: operations["getInstancePriorityWeights"];
+        /**
+         * Override the shipped priority weights for every project
+         * @description Admin. Only the fields given are stored; the rest keep the shipped
+         *     default. The same rules as a project override apply, and the change is
+         *     refused if any project's own override would no longer be valid on top of
+         *     it. Every project's priorities are recomputed at once (`reprioritized`).
+         */
+        put: operations["putInstancePriorityWeights"];
+        post?: never;
+        /** Back to the shipped priority weights */
+        delete: operations["deleteInstancePriorityWeights"];
         options?: never;
         head?: never;
         patch?: never;
@@ -8819,6 +8851,14 @@ export interface components {
             internet: number;
             /** @default 0.75 */
             isolated: number;
+            /**
+             * @description Rank every exploited finding (on a KEV catalog, a malicious package, or
+             *     with a weaponized exploit) above every finding that isn't, whatever the
+             *     severities. Its priority is raised by the most a non-exploited finding
+             *     can reach (critical × max(1 + epss_slope, poc) × internet).
+             * @default false
+             */
+            exploited_first: boolean;
         };
         /**
          * @description Business importance. Multiplies the project's risk score in the portfolio rollup.
@@ -9918,6 +9958,8 @@ export interface components {
             readonly content_hash?: string | null;
             /** @description The upload filed its findings under one host asset per machine. */
             readonly split_assets?: boolean;
+            /** @description The directory the scanner ran in; absolute file paths under it were stored relative to it. */
+            readonly source_root?: string;
             /**
              * Format: uuid
              * @description Set when this scan's content hash matched its target's previous
@@ -12118,9 +12160,14 @@ export interface components {
             content: {
                 "application/json": {
                     weights?: components["schemas"]["PriorityWeights"];
-                    /** @description Whether the project overrides the defaults. */
+                    /** @description Whether this level (the project */
                     custom?: boolean;
+                    /** @description The fields this level's override sets. */
+                    override?: {
+                        [key: string]: unknown;
+                    };
                     defaults?: components["schemas"]["PriorityWeights"];
+                    shipped?: components["schemas"]["PriorityWeights"];
                     /** @description Findings whose priority changed (PUT / DELETE). */
                     reprioritized?: number;
                 };
@@ -12295,6 +12342,18 @@ export interface components {
         ScanUploadFormat: "sarif";
         /** @description Attribute the scan and its findings to an asset. */
         ScanUploadAssetId: string;
+        /**
+         * @description Instead of `asset_id`: the asset by identifier, created in the
+         *     project on first use (type `asset_type`). For a container image, its
+         *     repository without the tag (`registry.example.com/team/api`), so every
+         *     build of it is one asset. Each asset is its own auto-close scope (a
+         *     scan of one image never closes another's findings), and the same CVE
+         *     on two assets is two findings, never one another's duplicate. Not
+         *     with `asset_id` or `split_assets`.
+         */
+        ScanUploadAsset: string;
+        /** @description With `asset`, its type. */
+        ScanUploadAssetType: components["schemas"]["AssetType"];
         /** @description The branch this scan is of. Its findings live on that branch's version (created on first use). Omit for the default version. */
         ScanUploadBranch: string;
         /** @description Instead of a branch, the release this scan is of (e.g. `v1.4.0`). Not both. */
@@ -12324,6 +12383,13 @@ export interface components {
          *     scans; not together with `asset_id`.
          */
         ScanUploadSplitAssets: boolean;
+        /**
+         * @description The directory the scanner ran in (the CI workspace or repository
+         *     checkout). Absolute file paths under it are stored relative to it, so
+         *     a finding keeps its identity, and its triage, when the checkout moves
+         *     to another directory or runner. `xila upload` sends it by default.
+         */
+        ScanUploadSourceRoot: string;
         /** @description Overrides the SBOM's own subject name. */
         SbomUploadArtifact: string;
         /** @description The artifact's own version (not the project branch). */
@@ -16413,6 +16479,51 @@ export interface operations {
             403: components["responses"]["Error"];
         };
     };
+    getInstancePriorityWeights: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["PriorityWeightsResult"];
+            403: components["responses"]["Error"];
+        };
+    };
+    putInstancePriorityWeights: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PriorityWeights"];
+            };
+        };
+        responses: {
+            200: components["responses"]["PriorityWeightsResult"];
+            400: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+        };
+    };
+    deleteInstancePriorityWeights: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["PriorityWeightsResult"];
+            400: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+        };
+    };
     getProjectSummary: {
         parameters: {
             query?: {
@@ -16469,6 +16580,18 @@ export interface operations {
                 format?: components["parameters"]["ScanUploadFormat"];
                 /** @description Attribute the scan and its findings to an asset. */
                 asset_id?: components["parameters"]["ScanUploadAssetId"];
+                /**
+                 * @description Instead of `asset_id`: the asset by identifier, created in the
+                 *     project on first use (type `asset_type`). For a container image, its
+                 *     repository without the tag (`registry.example.com/team/api`), so every
+                 *     build of it is one asset. Each asset is its own auto-close scope (a
+                 *     scan of one image never closes another's findings), and the same CVE
+                 *     on two assets is two findings, never one another's duplicate. Not
+                 *     with `asset_id` or `split_assets`.
+                 */
+                asset?: components["parameters"]["ScanUploadAsset"];
+                /** @description With `asset`, its type. */
+                asset_type?: components["parameters"]["ScanUploadAssetType"];
                 /** @description The branch this scan is of. Its findings live on that branch's version (created on first use). Omit for the default version. */
                 branch?: components["parameters"]["ScanUploadBranch"];
                 /** @description Instead of a branch, the release this scan is of (e.g. `v1.4.0`). Not both. */
@@ -16498,6 +16621,13 @@ export interface operations {
                  *     scans; not together with `asset_id`.
                  */
                 split_assets?: components["parameters"]["ScanUploadSplitAssets"];
+                /**
+                 * @description The directory the scanner ran in (the CI workspace or repository
+                 *     checkout). Absolute file paths under it are stored relative to it, so
+                 *     a finding keeps its identity, and its triage, when the checkout moves
+                 *     to another directory or runner. `xila upload` sends it by default.
+                 */
+                source_root?: components["parameters"]["ScanUploadSourceRoot"];
             };
             header?: never;
             path?: never;
@@ -16662,6 +16792,18 @@ export interface operations {
                 format?: components["parameters"]["ScanUploadFormat"];
                 /** @description Attribute the scan and its findings to an asset. */
                 asset_id?: components["parameters"]["ScanUploadAssetId"];
+                /**
+                 * @description Instead of `asset_id`: the asset by identifier, created in the
+                 *     project on first use (type `asset_type`). For a container image, its
+                 *     repository without the tag (`registry.example.com/team/api`), so every
+                 *     build of it is one asset. Each asset is its own auto-close scope (a
+                 *     scan of one image never closes another's findings), and the same CVE
+                 *     on two assets is two findings, never one another's duplicate. Not
+                 *     with `asset_id` or `split_assets`.
+                 */
+                asset?: components["parameters"]["ScanUploadAsset"];
+                /** @description With `asset`, its type. */
+                asset_type?: components["parameters"]["ScanUploadAssetType"];
                 /** @description The branch this scan is of. Its findings live on that branch's version (created on first use). Omit for the default version. */
                 branch?: components["parameters"]["ScanUploadBranch"];
                 /** @description Instead of a branch, the release this scan is of (e.g. `v1.4.0`). Not both. */
@@ -16691,6 +16833,13 @@ export interface operations {
                  *     scans; not together with `asset_id`.
                  */
                 split_assets?: components["parameters"]["ScanUploadSplitAssets"];
+                /**
+                 * @description The directory the scanner ran in (the CI workspace or repository
+                 *     checkout). Absolute file paths under it are stored relative to it, so
+                 *     a finding keeps its identity, and its triage, when the checkout moves
+                 *     to another directory or runner. `xila upload` sends it by default.
+                 */
+                source_root?: components["parameters"]["ScanUploadSourceRoot"];
             };
             header?: never;
             path: {

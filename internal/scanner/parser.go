@@ -35,6 +35,13 @@ type ParsedFinding struct {
 	URL            string          `json:"url"`
 	CVSS           *float64        `json:"cvss"`
 	Metadata       map[string]any  `json:"metadata,omitempty"`
+	// MatchKey is the tool's own stable identity for the match, when it
+	// gives one (Semgrep/Opengrep extra.fingerprint, SARIF
+	// partialFingerprints). It replaces Line in the finding's fingerprint:
+	// a line number moves whenever code is added above the finding, which
+	// would close it and open a "new" one, losing its triage. Line is still
+	// recorded (and updated) for display.
+	MatchKey string `json:"match_key,omitempty"`
 }
 
 // Parser converts one tool's raw output into normalized findings.
@@ -154,6 +161,32 @@ func decodeJSONLines(r io.Reader, fn func(json.RawMessage) error) error {
 			return err
 		}
 	}
+}
+
+// MetaCloudResource is the metadata key a parser sets to the full cloud
+// resource name a finding is about (//compute.googleapis.com/projects/…):
+// a split-assets scan files the finding under that resource's asset.
+const MetaCloudResource = "cloud_resource"
+
+// AssetOf is the asset a finding names, for a split-assets scan: its cloud
+// resource, else its host (HostOf). "" when it names neither.
+func AssetOf(pf ParsedFinding) (identifier string, t domain.AssetType) {
+	if v, ok := pf.Metadata[MetaCloudResource].(string); ok && strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v), domain.AssetCloudResource
+	}
+	if h := HostOf(pf); h != "" {
+		return h, domain.AssetHost
+	}
+	return "", ""
+}
+
+// SplitsAssets reports a parser whose every finding names the resource it is
+// about (a cloud security posture export spanning many machines), so its
+// scans are split per asset even when the upload didn't ask: otherwise the
+// same CVE on two VMs is one finding and dedup hides the second machine.
+func SplitsAssets(p Parser) bool {
+	s, ok := p.(interface{ SplitsAssets() bool })
+	return ok && s.SplitsAssets()
 }
 
 // HostOf is the machine a finding is about, as infrastructure parsers record

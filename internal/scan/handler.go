@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/xilasec/xila-api/internal/domain"
 	"github.com/xilasec/xila-api/internal/httpx"
 	"github.com/xilasec/xila-api/internal/project"
 )
@@ -165,6 +166,8 @@ func (h *Handler) ingestProject(c *fiber.Ctx, projectID string) error {
 	req := IngestRequest{
 		ProjectID:    projectID,
 		AssetID:      c.Query("asset_id"),
+		Asset:        strings.TrimSpace(c.Query("asset")),
+		AssetType:    domain.AssetType(strings.TrimSpace(c.Query("asset_type", string(domain.AssetContainerImage)))),
 		Scanner:      scannerName,
 		Format:       c.Query("format"),
 		CommitSHA:    c.Query("commit"),
@@ -174,6 +177,13 @@ func (h *Handler) ingestProject(c *fiber.Ctx, projectID string) error {
 		CloseMissing: c.QueryBool("close_missing", true),
 		Force:        c.QueryBool("force", false),
 		SplitAssets:  c.QueryBool("split_assets", false),
+		SourceRoot:   strings.TrimSpace(c.Query("source_root")),
+	}
+	if len(req.Asset) > 1024 {
+		return fiber.NewError(fiber.StatusBadRequest, "asset is longer than 1024 characters")
+	}
+	if len(req.SourceRoot) > 4096 {
+		return fiber.NewError(fiber.StatusBadRequest, "source_root is longer than 4096 characters")
 	}
 	if req.SplitAssets && req.AssetID != "" {
 		return fiber.NewError(fiber.StatusBadRequest, "give split_assets or asset_id, not both")
@@ -204,7 +214,7 @@ func (h *Handler) ingestProject(c *fiber.Ctx, projectID string) error {
 	switch {
 	case errors.Is(err, ErrProjectNotFound):
 		return fiber.NewError(fiber.StatusNotFound, "project not found")
-	case errors.Is(err, ErrUnknownEngagement):
+	case errors.Is(err, ErrUnknownEngagement), errors.Is(err, ErrInvalidAsset):
 		return fiber.NewError(fiber.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrCollection):
 		return fiber.NewError(fiber.StatusConflict, err.Error())

@@ -40,7 +40,11 @@ type semgrepReport struct {
 			Metadata  map[string]any `json:"metadata"`
 			Fix       string         `json:"fix"`
 			IsIgnored bool           `json:"is_ignored"`
-			SCAInfo   *struct {
+			// Fingerprint is Semgrep/Opengrep's match identity (rule + file +
+			// occurrence), stable when lines move. Semgrep OSS without a
+			// login prints "requires login" instead.
+			Fingerprint string `json:"fingerprint"`
+			SCAInfo     *struct {
 				Reachable       bool `json:"reachable"`
 				DependencyMatch struct {
 					DependencyPattern struct {
@@ -90,6 +94,9 @@ func (Semgrep) Parse(r io.Reader) ([]ParsedFinding, error) {
 		}
 		if res.Start.Line > 0 {
 			f.Line = new(res.Start.Line)
+		}
+		if fp := strings.TrimSpace(res.Extra.Fingerprint); fp != "" && fp != "requires login" {
+			f.MatchKey = fp
 		}
 		for _, k := range []string{"confidence", "likelihood", "impact", "category", "subcategory"} {
 			if v := metaString(md, k); v != "" {

@@ -1,0 +1,174 @@
+[
+  {
+    "finding": {
+      "canonicalName": "projects/111111111111/sources/1000000000000000001/findings/aaaa0000000000000000000000000001",
+      "category": "OPEN_SSH_PORT",
+      "compliances": [
+        {"ids": ["3.6"], "standard": "cis", "version": "2.0"},
+        {"ids": ["CA-9", "SC-7"], "standard": "nist800-53", "version": "r5"},
+        {"ids": ["1.2.1"], "standard": "pci-dss", "version": "4.0"}
+      ],
+      "createTime": "2026-05-14T10:34:57.873Z",
+      "description": "Firewall rules that allow connections from all IP addresses on TCP port 22 or SCTP port 22 may expose SSH services to attackers.",
+      "eventTime": "2026-11-26T11:33:47Z",
+      "externalUri": "https://console.cloud.google.com/networking/firewalls/details/default-allow-ssh?project=acme-prod",
+      "findingClass": "MISCONFIGURATION",
+      "mute": "UNDEFINED",
+      "name": "organizations/123456789012/sources/1000000000000000001/findings/aaaa0000000000000000000000000001",
+      "parent": "organizations/123456789012/sources/1000000000000000001",
+      "parentDisplayName": "Security Health Analytics",
+      "resourceName": "//compute.googleapis.com/projects/acme-prod/global/firewalls/default-allow-ssh",
+      "severity": "HIGH",
+      "sourceProperties": {
+        "ExposedService": "SSH",
+        "Recommendation": "Restrict the firewall rules at: https://console.cloud.google.com/networking/firewalls/details/default-allow-ssh?project=acme-prod",
+        "ScannerName": "FIREWALL_SCANNER"
+      },
+      "state": "ACTIVE"
+    },
+    "resource": {
+      "displayName": "default-allow-ssh",
+      "name": "//compute.googleapis.com/projects/acme-prod/global/firewalls/default-allow-ssh",
+      "projectDisplayName": "acme-prod",
+      "type": "google.compute.Firewall"
+    }
+  },
+  {
+    "finding": {
+      "canonicalName": "projects/111111111111/sources/1000000000000000002/findings/aaaa0000000000000000000000000002",
+      "category": "Clickjacking",
+      "description": "The page can be framed by another site.",
+      "findingClass": "MISCONFIGURATION",
+      "name": "organizations/123456789012/sources/1000000000000000002/findings/aaaa0000000000000000000000000002",
+      "parentDisplayName": "Web Security Scanner",
+      "resourceName": "//cloudresourcemanager.googleapis.com/projects/111111111111",
+      "severity": "LOW",
+      "sourceProperties": {"finalUrl": "https://shop.example.com/login", "httpMethod": "GET"},
+      "state": "ACTIVE"
+    },
+    "resource": {"name": "//cloudresourcemanager.googleapis.com/projects/111111111111", "projectDisplayName": "acme-prod", "type": "google.cloud.resourcemanager.Project"}
+  },
+  {
+    "finding": {
+      "canonicalName": "projects/111111111111/sources/1000000000000000002/findings/aaaa0000000000000000000000000003",
+      "category": "Clickjacking",
+      "description": "The page can be framed by another site.",
+      "findingClass": "MISCONFIGURATION",
+      "name": "organizations/123456789012/sources/1000000000000000002/findings/aaaa0000000000000000000000000003",
+      "parentDisplayName": "Web Security Scanner",
+      "resourceName": "//cloudresourcemanager.googleapis.com/projects/111111111111",
+      "severity": "LOW",
+      "sourceProperties": {"finalUrl": "https://shop.example.com/cart", "httpMethod": "GET"},
+      "state": "ACTIVE"
+    },
+    "resource": {"name": "//cloudresourcemanager.googleapis.com/projects/111111111111", "projectDisplayName": "acme-prod", "type": "google.cloud.resourcemanager.Project"}
+  },
+  {
+    "finding": {
+      "canonicalName": "projects/111111111111/sources/1000000000000000003/findings/aaaa0000000000000000000000000004",
+      "category": "SOFTWARE_VULNERABILITY",
+      "description": "net/http: excessive memory use when parsing headers.",
+      "findingClass": "VULNERABILITY",
+      "files": [
+        {"diskPath": {"relativePath": "var/lib/containers/storage/overlay/1111/diff/usr/bin/buildah"}},
+        {"diskPath": {"relativePath": "var/lib/containers/storage/overlay/2222/diff/usr/bin/buildah"}}
+      ],
+      "name": "organizations/123456789012/sources/1000000000000000003/findings/aaaa0000000000000000000000000004",
+      "nextSteps": "Upgrade Go to 1.25.10 and rebuild the binaries.",
+      "parentDisplayName": "Vulnerability Assessment",
+      "resourceName": "//compute.googleapis.com/projects/acme-prod/zones/us-central1-a/instances/build-1",
+      "severity": "HIGH",
+      "state": "ACTIVE",
+      "vulnerability": {
+        "cve": {
+          "cvssv3": {"attackVector": "ATTACK_VECTOR_NETWORK", "baseScore": 7.5},
+          "exploitationActivity": "NO_KNOWN",
+          "id": "CVE-2025-0001",
+          "references": [{"source": "More Info", "uri": "https://go.dev/issue/1"}]
+        },
+        "fixedPackage": {"cpeUri": "cpe:/a:golang:go", "packageName": "go", "packageType": "GO_STDLIB", "packageVersion": "1.25.10"},
+        "offendingPackage": {"cpeUri": "cpe:/a:golang:go", "packageName": "go", "packageType": "GO_STDLIB", "packageVersion": "1.25.9"}
+      }
+    },
+    "resource": {"displayName": "build-1", "name": "//compute.googleapis.com/projects/acme-prod/zones/us-central1-a/instances/build-1", "projectDisplayName": "acme-prod", "type": "google.compute.Instance"}
+  },
+  {
+    "finding": {
+      "canonicalName": "projects/111111111111/sources/1000000000000000003/findings/aaaa0000000000000000000000000005",
+      "category": "SOFTWARE_VULNERABILITY",
+      "findingClass": "VULNERABILITY",
+      "name": "organizations/123456789012/sources/1000000000000000003/findings/aaaa0000000000000000000000000005",
+      "parentDisplayName": "Vulnerability Assessment",
+      "resourceName": "//compute.googleapis.com/projects/acme-prod/zones/us-central1-a/instances/app-1",
+      "severity": "CRITICAL",
+      "state": "ACTIVE",
+      "vulnerability": {
+        "cve": {"cvssv3": {"baseScore": 9.800000190734863}, "exploitationActivity": "AVAILABLE", "id": "CVE-2022-23305"},
+        "offendingPackage": {"packageName": "log4j:log4j", "packageType": "MAVEN", "packageVersion": "1.2.17"}
+      }
+    },
+    "resource": {"name": "//compute.googleapis.com/projects/acme-prod/zones/us-central1-a/instances/app-1", "type": "google.compute.Instance"}
+  },
+  {
+    "finding": {
+      "canonicalName": "projects/111111111111/sources/1000000000000000003/findings/aaaa0000000000000000000000000006",
+      "category": "OS_VULNERABILITY",
+      "findingClass": "VULNERABILITY",
+      "name": "organizations/123456789012/sources/1000000000000000003/findings/aaaa0000000000000000000000000006",
+      "parentDisplayName": "Vulnerability Assessment",
+      "resourceName": "//compute.googleapis.com/projects/acme-prod/zones/us-central1-a/instances/app-1",
+      "severity": "HIGH",
+      "state": "ACTIVE",
+      "mute": "MUTED",
+      "vulnerability": {
+        "cve": {"cvssv3": {"baseScore": 7.8}, "id": "CVE-2025-0002"},
+        "fixedPackage": {"cpeUri": "cpe:/o:redhat:enterprise_linux:9", "packageName": "kernel-tools-libs", "packageType": "OS"},
+        "offendingPackage": {"cpeUri": "cpe:/o:redhat:enterprise_linux:9", "packageName": "kernel-tools-libs", "packageType": "OS", "packageVersion": "5.14.0-741.28.1.el9_9"}
+      }
+    },
+    "resource": {"name": "//compute.googleapis.com/projects/acme-prod/zones/us-central1-a/instances/app-1", "type": "google.compute.Instance"}
+  },
+  {
+    "finding": {
+      "canonicalName": "projects/111111111111/sources/1000000000000000004/findings/aaaa0000000000000000000000000007",
+      "category": "Increasing Deny Ratio",
+      "findingClass": "THREAT",
+      "name": "organizations/123456789012/sources/1000000000000000004/findings/aaaa0000000000000000000000000007",
+      "parentDisplayName": "Cloud Armor",
+      "resourceName": "//compute.googleapis.com/projects/acme-prod/global/backendServices/42",
+      "severity": "MEDIUM",
+      "state": "ACTIVE"
+    },
+    "resource": {"name": "//compute.googleapis.com/projects/acme-prod/global/backendServices/42", "type": "google.compute.BackendService"}
+  },
+  {
+    "finding": {
+      "canonicalName": "projects/111111111111/sources/1000000000000000005/findings/aaaa0000000000000000000000000008",
+      "category": "Defense Evasion: Organization Policy Changed",
+      "findingClass": "OBSERVATION",
+      "name": "organizations/123456789012/sources/1000000000000000005/findings/aaaa0000000000000000000000000008",
+      "parentDisplayName": "Sensitive Actions Service",
+      "resourceName": "//orgpolicy.googleapis.com/organizations/123456789012/policies/iam.disableServiceAccountKeyCreation",
+      "severity": "SEVERITY_UNSPECIFIED",
+      "state": "ACTIVE"
+    },
+    "resource": {"name": "//orgpolicy.googleapis.com/organizations/123456789012/policies/iam.disableServiceAccountKeyCreation", "type": "google.orgpolicy.Policy"}
+  },
+  {
+    "finding": {
+      "canonicalName": "projects/111111111111/sources/1000000000000000003/findings/aaaa0000000000000000000000000009",
+      "category": "OS_VULNERABILITY",
+      "findingClass": "VULNERABILITY",
+      "name": "organizations/123456789012/sources/1000000000000000003/findings/aaaa0000000000000000000000000009",
+      "parentDisplayName": "Vulnerability Assessment",
+      "resourceName": "//compute.googleapis.com/projects/acme-prod/zones/us-central1-a/instances/app-1",
+      "severity": "HIGH",
+      "state": "INACTIVE",
+      "vulnerability": {
+        "cve": {"id": "CVE-2024-0003"},
+        "offendingPackage": {"packageName": "openssl", "packageType": "OS", "packageVersion": "3.0.7"}
+      }
+    },
+    "resource": {"name": "//compute.googleapis.com/projects/acme-prod/zones/us-central1-a/instances/app-1", "type": "google.compute.Instance"}
+  }
+]

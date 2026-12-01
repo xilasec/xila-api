@@ -36,7 +36,8 @@ determine how much the platform can do with the finding:
 | `Package` / `PackageVersion` / `Purl` | Feeds dedup, SBOM correlation, and reachability (is this dependency shipped at all?). |
 | `CWE` | Feeds compliance mapping (`match_type='cwe'`, tool-agnostic). This is how a Semgrep finding maps to OWASP A03. |
 | `FixedVersion` | The remediation. Include it if the tool knows it. |
-| `FilePath` / `Line` | Where a human goes to look. For DAST, use the URL the finding was proven on. |
+| `FilePath` / `Line` | Where a human goes to look. For DAST, use the URL the finding was proven on. Absolute paths are made relative to the upload's `source_root`; `Line` is part of the identity unless `MatchKey` is set. |
+| `MatchKey` | The tool's own stable id for the match (Semgrep/Opengrep `extra.fingerprint`, SARIF `partialFingerprints`). When set it replaces `Line` in the finding's identity, so adding code above a SAST finding doesn't close it and open a "new" one (losing its triage). Leave it empty if the tool's id embeds the line number. |
 | `Metadata` | Anything tool-specific worth keeping (commit, confidence, verification status, etc.). |
 
 Extract the CVE even when it isn't the tool's primary ID. Grype reports
@@ -154,6 +155,7 @@ go test ./internal/scanner/    # fast, no database needed
 | JFrog Xray (`jfrog-xray`) | Unified vulnerabilities JSON (package = the vulnerable component) | SCA |
 | AWS Inspector2 (`aws-inspector2`) | `list-findings` JSON (ECR → container, EC2/Lambda → SCA, code → SAST; SUPPRESSED → risk accepted) | cloud |
 | AWS Security Hub (`aws-security-hub`) | ASFF `get-findings` JSON (PASSED / ARCHIVED / RESOLVED skipped; SUPPRESSED → risk accepted) | cloud |
+| Google Security Command Center (`gcp-scc`) | `gcloud scc findings list --format=json`, a ListFindings API page or a notification stream (CVE findings → one SCA/container finding per package, keyed on the CVE; misconfigurations / threats → cloud, rule = category; located at the resource, a Web Security Scanner finding at its page; each resource is its own `cloud_resource` asset, so the same CVE on two VMs is two findings; INACTIVE skipped; MUTED → risk accepted) | cloud |
 | Tenable Nessus (`nessus`) | `.nessus` XML or Tenable / Tenable.sc CSV (sniffed; severity 0 skipped) | DAST (network) |
 | OpenVAS / Greenbone (`openvas`) | XML report (Log/Debug skipped) | DAST (network) |
 | Qualys VM (`qualys`) | scan report XML or CSV (sniffed; information-gathered skipped) | DAST (network) |

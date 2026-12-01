@@ -67,6 +67,84 @@ func TestCycloneDXWithoutGraphIsUnknown(t *testing.T) {
 	}
 }
 
+// syft's shape: metadata.component is the scanned directory with no edges, and
+// the application (package.json's package) is an ordinary component at the top
+// of the graph. A second, small root (an optional dependency whose edge the
+// lockfile lost) must not be mistaken for the application.
+const cycloneSyftShape = `{
+  "bomFormat": "CycloneDX", "specVersion": "1.6",
+  "metadata": {"component": {"bom-ref": "dir", "type": "file", "name": "."}},
+  "components": [
+    {"bom-ref": "app",  "name": "goat",        "version": "1.3.0"},
+    {"bom-ref": "ex",   "name": "express",     "version": "4.18.2"},
+    {"bom-ref": "bp",   "name": "body-parser", "version": "1.20.1"},
+    {"bom-ref": "ms",   "name": "ms",          "version": "2.1.3"},
+    {"bom-ref": "fse",  "name": "fsevents",    "version": "1.2.9"},
+    {"bom-ref": "nan",  "name": "nan",         "version": "2.14.0"}
+  ],
+  "dependencies": [
+    {"ref": "app", "dependsOn": ["ex"]},
+    {"ref": "ex",  "dependsOn": ["bp", "ms"]},
+    {"ref": "bp",  "dependsOn": ["ms"]},
+    {"ref": "fse", "dependsOn": ["nan"]}
+  ]
+}`
+
+func TestCycloneDXReachabilityInfersApplicationRoot(t *testing.T) {
+	doc, err := parseCycloneDX(strings.NewReader(cycloneSyftShape))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	byName := map[string]Component{}
+	for _, c := range doc.Components {
+		byName[c.Name] = c
+	}
+	assertDep(t, byName["express"], true, 1, domain.DepScopeUnknown)
+	assertDep(t, byName["body-parser"], false, 2, domain.DepScopeUnknown)
+	assertDep(t, byName["ms"], false, 2, domain.DepScopeUnknown)
+	for _, name := range []string{"goat", "fsevents", "nan"} {
+		if c := byName[name]; c.Direct != nil || c.Depth != nil {
+			t.Errorf("%s: want unknown reachability, got direct=%v depth=%v", name, c.Direct, c.Depth)
+		}
+	}
+}
+
+// A Go build list as syft emits it: no main module in the graph, many small
+// roots. None stands for the project, so the roots are its direct
+// dependencies.
+func TestCycloneDXReachabilityRootsAsDirectWhenNoApplication(t *testing.T) {
+	const goShape = `{
+	  "bomFormat": "CycloneDX", "specVersion": "1.6",
+	  "metadata": {"component": {"bom-ref": "dir", "type": "file", "name": "."}},
+	  "components": [
+	    {"bom-ref": "a", "name": "a"}, {"bom-ref": "b", "name": "b"},
+	    {"bom-ref": "c", "name": "c"}, {"bom-ref": "d", "name": "d"},
+	    {"bom-ref": "e", "name": "e"}, {"bom-ref": "f", "name": "f"},
+	    {"bom-ref": "g", "name": "g"}
+	  ],
+	  "dependencies": [
+	    {"ref": "a", "dependsOn": ["c"]},
+	    {"ref": "b", "dependsOn": ["d"]},
+	    {"ref": "f", "dependsOn": ["g"]},
+	    {"ref": "c", "dependsOn": ["e"]},
+	    {"ref": "e", "dependsOn": []}
+	  ]
+	}`
+	doc, err := parseCycloneDX(strings.NewReader(goShape))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	byName := map[string]Component{}
+	for _, c := range doc.Components {
+		byName[c.Name] = c
+	}
+	assertDep(t, byName["a"], true, 1, domain.DepScopeUnknown)
+	assertDep(t, byName["b"], true, 1, domain.DepScopeUnknown)
+	assertDep(t, byName["c"], false, 2, domain.DepScopeUnknown)
+	assertDep(t, byName["d"], false, 2, domain.DepScopeUnknown)
+	assertDep(t, byName["e"], false, 3, domain.DepScopeUnknown)
+}
+
 const spdxWithGraph = `{
   "spdxVersion": "SPDX-2.3", "name": "web",
   "documentDescribes": ["SPDXRef-Package-app"],

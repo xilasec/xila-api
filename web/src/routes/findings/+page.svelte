@@ -52,11 +52,23 @@
 		if (selectAllEl) selectAllEl.indeterminate = selectedIds.length > 0 && !allSelected;
 	});
 
+	// The status filter's pseudo-values: ACTIVE is open + confirmed (the API's
+	// active=true), '' is every status.
+	const ACTIVE = 'active';
+	/** @param {string | null} v */
+	function statusFromURL(v) {
+		if (v === null) return ACTIVE;
+		return v === 'all' ? '' : v;
+	}
+
 	// Seed filters from the URL so dashboard links (?category=cloud, ?kev=true) work.
 	const p = page.url.searchParams;
 	let filters = $state({
 		severity: p.get('severity') ?? '',
-		status: p.get('status') ?? '',
+		// Open findings (open + confirmed) by default: the backlog is what a
+		// person comes here to work. "All statuses" is an explicit choice, kept
+		// in the URL as status=all so a reload doesn't fall back to the default.
+		status: statusFromURL(p.get('status')),
 		category: p.get('category') ?? '',
 		project_id: p.get('project_id') ?? '',
 		sla: p.get('sla') ?? '',
@@ -92,7 +104,7 @@
 	/** @param {string} id */
 	const projectName = (id) => projects.find((pr) => pr.id === id)?.name ?? '—';
 	const anyFilter = $derived(
-		filters.severity || filters.status || filters.category || filters.project_id || filters.sla || filters.exploit || filters.assignee ||
+		filters.severity || filters.status !== ACTIVE || filters.category || filters.project_id || filters.sla || filters.exploit || filters.assignee ||
 			filters.scanner || filters.rule_id || filters.q || filters.tag ||
 			filters.kev || filters.kev_ransomware || filters.malicious || filters.reachable || filters.include_duplicates || filters.all_versions || filters.fails_gate || (cf.key && cf.value)
 	);
@@ -107,7 +119,8 @@
 	// A finding stays in view after triage only if it still matches the active
 	// status filter (e.g. filtering "open" and marking it FP should drop it).
 	/** @param {string} status */
-	const matchesFilter = (status) => !filters.status || filters.status === status;
+	const matchesFilter = (status) =>
+		!filters.status || filters.status === status || (filters.status === ACTIVE && (status === 'open' || status === 'confirmed'));
 
 	const TEXT_KEYS = /** @type {const} */ (['severity', 'status', 'category', 'project_id', 'sla', 'exploit', 'assignee', 'scanner', 'rule_id', 'q', 'tag']);
 	const FLAG_KEYS = /** @type {const} */ (['kev', 'kev_ransomware', 'malicious', 'reachable', 'include_duplicates', 'all_versions', 'fails_gate']);
@@ -115,7 +128,8 @@
 	// Persist filters into the URL so a reload — or a shared link — keeps them.
 	function syncURL() {
 		const params = new URLSearchParams();
-		for (const k of TEXT_KEYS) if (filters[k]) params.set(k, filters[k]);
+		for (const k of TEXT_KEYS) if (filters[k] && k !== 'status') params.set(k, filters[k]);
+		params.set('status', filters.status || 'all');
 		params.set('sort', filters.sort);
 		if (filters.kev) params.set('kev', 'true');
 		if (filters.kev_ransomware) params.set('kev_ransomware', 'true');
@@ -158,6 +172,10 @@
 		const q = {};
 		for (const k of TEXT_KEYS) if (filters[k]) q[k] = filters[k];
 		for (const k of FLAG_KEYS) if (filters[k]) q[k] = 'true';
+		if (q.status === ACTIVE) {
+			delete q.status;
+			q.active = 'true';
+		}
 		if (cf.key && cf.value) q['cf.' + cf.key] = cf.value;
 		return q;
 	}
@@ -185,7 +203,7 @@
 		loadFindings();
 	}
 	function clearFilters() {
-		filters = { ...filters, severity: '', status: '', category: '', project_id: '', sla: '', exploit: '', assignee: '', scanner: '', rule_id: '', q: '', tag: '', kev: false, kev_ransomware: false, malicious: false, reachable: false, include_duplicates: false, all_versions: false, fails_gate: false };
+		filters = { ...filters, severity: '', status: ACTIVE, category: '', project_id: '', sla: '', exploit: '', assignee: '', scanner: '', rule_id: '', q: '', tag: '', kev: false, kev_ransomware: false, malicious: false, reachable: false, include_duplicates: false, all_versions: false, fails_gate: false };
 		searchText = '';
 		cf = { key: '', value: '' };
 		applyFilters();
@@ -440,6 +458,7 @@
 
 <div class="mb-2 flex flex-wrap items-center gap-2">
 	<select bind:value={filters.status} onchange={applyFilters} class="select select-bordered select-sm w-auto">
+		<option value={ACTIVE}>{$t('findings.openFindings')}</option>
 		<option value="">{$t('findings.allStatuses')}</option>
 		{#each STATUSES as s}<option value={s}>{$labelOf('status', s)}</option>{/each}
 	</select>

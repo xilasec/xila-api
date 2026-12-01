@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1366,4 +1367,184 @@ func grouping(t *testing.T, pool *pgxpool.Pool, projectID string) map[string]str
 		out[id] = dup
 	}
 	return out
+}
+
+// A scanner that fails to read a lockfile drops the file from its report
+// (Trivy and Grype skip it silently). While the version's current SBOM still
+// lists those packages, that is not a fix: the file's findings stay open. A
+// real upgrade, and an advisory withdrawn from a file the report still
+// covers, close as before.
+func TestCloseMissingKeepsFindingsOfAVanishedManifest(t *testing.T) {
+	pool := pgtest.Pool(t)
+	repo := finding.NewRepository(pool)
+	ctx := context.Background()
+	projectID := seedProject(t, pool)
+	scan1 := seedScan(t, pool, projectID)
+	scan2 := seedScan(t, pool, projectID)
+
+	mk := func(fp, file, pkg, version, scanID string) finding.Finding {
+		f := sampleFinding(projectID)
+		f.Fingerprint, f.FilePath, f.PackageName, f.PackageVersion, f.LastScanID = fp, file, pkg, version, &scanID
+		created, err := repo.Upsert(ctx, f)
+		if err != nil {
+			t.Fatalf("upsert %s: %v", fp, err)
+		}
+		return created
+	}
+	// scan1 saw two files. In scan2 the lockfile vanished entirely; the
+	// requirements file is still reported, minus one advisory.
+	lodash := mk("lodash", "package-lock.json", "lodash", "4.17.4", scan1)
+	upgraded := mk("minimist", "package-lock.json", "minimist", "0.0.8", scan1)
+	withdrawn := mk("django", "requirements.txt", "django", "3.2", scan1)
+	mk("flask", "requirements.txt", "flask", "1.0", scan1)
+	mk("flask", "requirements.txt", "flask", "1.0", scan2)
+
+	// The current SBOM still has lodash@4.17.4 and django@3.2; minimist was
+	// upgraded. An older snapshot of the same artifact must not count.
+	var old, cur string
+	for _, id := range []*string{&old, &cur} {
+		if err := pool.QueryRow(ctx, `INSERT INTO sboms (project_id, artifact) VALUES ($1, 'web') RETURNING id`, projectID).Scan(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `UPDATE sboms SET created_at = now() - interval '1 day' WHERE id = $1`, old); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ sbom, name, version string }{
+		{old, "minimist", "0.0.8"},
+		{cur, "lodash", "4.17.4"}, {cur, "minimist", "1.2.8"}, {cur, "django", "3.2"},
+	} {
+		if _, err := pool.Exec(ctx, `INSERT INTO sbom_components (sbom_id, project_id, name, version) VALUES ($1, $2, $3, $4)`,
+			c.sbom, projectID, c.name, c.version); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	closed, err := repo.CloseMissing(ctx, projectID, "trivy", scan2)
+	if err != nil {
+		t.Fatalf("close missing: %v", err)
+	}
+	slices.Sort(closed)
+	want := []string{upgraded.ID, withdrawn.ID}
+	slices.Sort(want)
+	if !slices.Equal(closed, want) {
+		t.Errorf("closed = %v, want minimist (upgraded) and django (withdrawn, file still reported) %v", closed, want)
+	}
+	if got, _ := repo.Get(ctx, lodash.ID); got.Status != domain.FindingOpen {
+		t.Errorf("lodash = %q, want open: its lockfile vanished from the report but the SBOM still has it", got.Status)
+	}
+
+	// The SBOM is the osv scanner's own report: no guard there.
+	osv := sampleFinding(projectID)
+	osv.Scanner, osv.Fingerprint, osv.FilePath, osv.PackageName, osv.PackageVersion, osv.LastScanID =
+		"osv", "osv-lodash", "package-lock.json", "lodash", "4.17.4", &scan1
+	osvFinding, err := repo.Upsert(ctx, osv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closed, err := repo.CloseMissing(ctx, projectID, "osv", scan2); err != nil || !slices.Contains(closed, osvFinding.ID) {
+		t.Errorf("osv close = %v, %v; want the osv finding closed", closed, err)
+	}
+}
+
+// One scan stamps the same last_seen_at and priority on many findings. Every
+// sort must still page through all of them exactly once: without a unique
+// tie-breaker, offset pages overlap and some findings are never returned.
+func TestListPagesThroughTiesExactlyOnce(t *testing.T) {
+	pool := pgtest.Pool(t)
+	repo := finding.NewRepository(pool)
+	ctx := context.Background()
+	projectID := seedProject(t, pool)
+	const n = 40
+	for i := range n {
+		f := sampleFinding(projectID)
+		f.Fingerprint = fmt.Sprintf("tie-%02d", i)
+		if _, err := repo.Upsert(ctx, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `UPDATE findings SET last_seen_at = '2026-01-01', priority = 7 WHERE project_id = $1`, projectID); err != nil {
+		t.Fatal(err)
+	}
+	for _, sort := range []string{"", "priority", "sla_due"} {
+		seen := map[string]bool{}
+		for offset := 0; offset < n; offset += 7 {
+			page, err := repo.List(ctx, finding.Filter{ProjectID: projectID, Sort: sort, Limit: 7, Offset: offset})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range page {
+				if seen[f.ID] {
+					t.Errorf("sort %q: %s returned twice", sort, f.Fingerprint)
+				}
+				seen[f.ID] = true
+			}
+		}
+		if len(seen) != n {
+			t.Errorf("sort %q: paged through %d distinct findings, want %d", sort, len(seen), n)
+		}
+	}
+}
+
+// One CVE on one Maven package is one issue however a tool names it
+// (osv-scanner "group:artifact" without a purl, Grype "artifact" with one),
+// and a dependency advisory without a CVE (MAL-, GHSA-only) still dedups
+// across tools on its id.
+func TestDeduplicateNormalizesPackagesAndKeysAdvisoriesWithoutCVE(t *testing.T) {
+	pool := pgtest.Pool(t)
+	repo := finding.NewRepository(pool)
+	ctx := context.Background()
+	projectID := seedProject(t, pool)
+
+	mk := func(scanner, rule, pkg, purl string, cves ...string) finding.Finding {
+		f := sampleFinding(projectID)
+		f.Scanner, f.Fingerprint, f.RuleID, f.PackageName, f.PackageVersion, f.Purl, f.CVE =
+			scanner, scanner+rule+pkg, rule, pkg, "1.4.5", purl, cves
+		created, err := repo.Upsert(ctx, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return created
+	}
+	const purl = "pkg:maven/com.thoughtworks.xstream/xstream@1.4.5?type=jar"
+	maven := []finding.Finding{
+		mk("trivy", "CVE-2013-7285", "com.thoughtworks.xstream:xstream", purl, "CVE-2013-7285"),
+		mk("grype", "GHSA-f554-x222-wgf7", "xstream", purl, "CVE-2013-7285"),
+		mk("osv-scanner", "GHSA-f554-x222-wgf7", "com.thoughtworks.xstream:xstream", "", "CVE-2013-7285"),
+	}
+	malware := []finding.Finding{
+		mk("osv-scanner", "MAL-2023-462", "fsevents", ""),
+		mk("osv", "MAL-2023-462", "fsevents", "pkg:npm/fsevents@1.4.5"),
+	}
+	// Different advisory, same package: not a duplicate.
+	other := mk("osv", "MAL-2024-1", "fsevents", "pkg:npm/fsevents@1.4.5")
+
+	if _, err := repo.Deduplicate(ctx, projectID); err != nil {
+		t.Fatal(err)
+	}
+	primaries := func(group []finding.Finding) (keys map[string]bool, n int) {
+		keys = map[string]bool{}
+		for _, f := range group {
+			got, err := repo.Get(ctx, f.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.CorrelationKey != nil {
+				keys[*got.CorrelationKey] = true
+			}
+			if got.DuplicateOf == nil {
+				n++
+			}
+		}
+		return keys, n
+	}
+	if keys, n := primaries(maven); len(keys) != 1 || !keys["cve-2013-7285|com.thoughtworks.xstream:xstream"] || n != 1 {
+		t.Errorf("maven: keys %v, %d primaries; want one key cve-2013-7285|com.thoughtworks.xstream:xstream, one primary", keys, n)
+	}
+	if keys, n := primaries(malware); len(keys) != 1 || !keys["adv|mal-2023-462|fsevents"] || n != 1 {
+		t.Errorf("malware: keys %v, %d primaries; want one key adv|mal-2023-462|fsevents, one primary", keys, n)
+	}
+	if _, n := primaries([]finding.Finding{other}); n != 1 {
+		t.Error("a different advisory on the same package must stay its own primary")
+	}
 }

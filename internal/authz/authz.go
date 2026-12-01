@@ -648,8 +648,8 @@ func baseScope(path, method string) routeScope {
 			return routeScope{globalList: true}
 		}
 		return routeScope{adminOnly: true}
-	case "users", "permissions", "service-accounts", "scim-tokens", "federation", "enrich", "vulnmatch", "feed-rules", "psirt", "notifications", "triage-rules", "vuln-policies", "gate", "ingest", "sla", "issue-trackers", "sso", "retention", "audit-log", "exploit-intel", "custom-parsers", "component-patterns", "admin":
-		// User admin, service accounts + workload identity federation, SSO
+	case "users", "permissions", "service-accounts", "scim-tokens", "federation", "enrich", "priority-weights", "vulnmatch", "feed-rules", "psirt", "notifications", "triage-rules", "vuln-policies", "gate", "ingest", "sla", "issue-trackers", "sso", "retention", "audit-log", "exploit-intel", "custom-parsers", "component-patterns", "admin":
+		// User admin, the instance priority weights, service accounts + workload identity federation, SSO
 		// providers + group → role mappings, portfolio-wide
 		// enrichment, advisory feed rules, PSIRT advisory publishing, notification-channel management,
 		// triage-rule and vulnerability policy, the global gate and SLA defaults, the

@@ -157,4 +157,12 @@ func TestTrivyImageMetadata(t *testing.T) {
 	if pip := got[4]; pip.Package != "pip" || pip.Metadata["pkg_class"] != "lang-pkgs" || pip.Metadata["image"] != "python:3.11-slim" {
 		t.Errorf("pip metadata = %+v", pip.Metadata)
 	}
+	// OS packages are filed under the distro, not the tag-bearing Target, so
+	// the next build of the image keeps the same findings.
+	if libc.FilePath != "debian" || libc.Metadata["target"] != "python:3.11-slim (debian 12.5)" {
+		t.Errorf("libc6 location = %q (target %v), want debian", libc.FilePath, libc.Metadata["target"])
+	}
+	if pip := got[4]; pip.FilePath != "Python" {
+		t.Errorf("pip location = %q, want the lang-pkgs Target unchanged", pip.FilePath)
+	}
 }

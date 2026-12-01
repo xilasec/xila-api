@@ -2,6 +2,7 @@ package enrichment
 
 import (
 	"context"
+	"maps"
 	"testing"
 	"time"
 
@@ -229,6 +230,34 @@ type fakeStore struct {
 func (s *fakeStore) ListEnrichable(context.Context) ([]finding.Enrichable, error) {
 	return s.items, nil
 }
+func (s *fakeStore) ListEnrichableScan(context.Context, string) ([]finding.Enrichable, error) {
+	return s.items, nil
+}
+
+// fakeEPSSCache keeps scores in memory like EPSSRepository.
+type fakeEPSSCache map[string]float64
+
+func (c fakeEPSSCache) SaveEPSS(_ context.Context, scores map[string]float64) error {
+	maps.Copy(c, scores)
+	return nil
+}
+func (c fakeEPSSCache) CachedEPSS(_ context.Context, cves []string) (map[string]float64, error) {
+	out := map[string]float64{}
+	for _, id := range cves {
+		if v, ok := c[id]; ok {
+			out[id] = v
+		}
+	}
+	return out, nil
+}
+
+// offlineEPSS fails the test if anything asks FIRST.org.
+type offlineEPSS struct{ t *testing.T }
+
+func (o offlineEPSS) Scores(context.Context, []string) (map[string]float64, error) {
+	o.t.Error("ingest must not call the EPSS API")
+	return nil, nil
+}
 func (s *fakeStore) SetEnrichment(_ context.Context, id string, epss *float64, kevSources []string, ransomware bool, kevDueDate *time.Time, priority float64) error {
 	if s.set == nil {
 		s.set = map[string]struct {
@@ -305,5 +334,40 @@ func TestEnrichNotifiesNewlyExploitable(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected a newly-exploitable notification")
+	}
+}
+
+// At ingest a scan's findings are stamped from what the schedule stored: the
+// KEV catalogs' last lists and the cached EPSS scores, with no network call.
+// A CVE the cache has never seen keeps the EPSS the finding already had.
+func TestApplyToScanStampsStoredSignals(t *testing.T) {
+	ctx := context.Background()
+	kev := &fakeKEVStore{}
+	cache := fakeEPSSCache{}
+	// The schedule ran once: CISA lists CVE-1; FIRST.org scored CVE-1 and CVE-2.
+	existing := &fakeStore{items: []finding.Enrichable{{ID: "old", Severity: domain.SeverityLow, CVE: []string{"CVE-1", "CVE-2"}}}}
+	scheduled := NewService(existing, fakeEPSS{"CVE-1": 0.2, "CVE-2": 0.7}, cisa("CVE-1"), kev, nil).WithEPSSCache(cache)
+	if _, err := scheduled.Enrich(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	prior := 0.4
+	store := &fakeStore{items: []finding.Enrichable{
+		{ID: "new-kev", Severity: domain.SeverityHigh, CVE: []string{"CVE-1"}, IDs: []string{"CVE-1"}},
+		{ID: "new-epss", Severity: domain.SeverityHigh, CVE: []string{"CVE-2"}, IDs: []string{"CVE-2"}},
+		{ID: "unseen", Severity: domain.SeverityHigh, CVE: []string{"CVE-9"}, IDs: []string{"CVE-9"}, EPSS: &prior},
+	}}
+	ingest := NewService(store, offlineEPSS{t}, cisa("CVE-1"), kev, nil).WithEPSSCache(cache)
+	if n, err := ingest.ApplyToScan(ctx, "p", "s"); err != nil || n != 3 {
+		t.Fatalf("ApplyToScan = %d, %v; want 3, nil", n, err)
+	}
+	if got := store.set["new-kev"]; !got.kev || got.epss == nil || *got.epss != 0.2 || got.priority != 21 { // high(7) × KEV(3)
+		t.Errorf("new-kev = %+v, want KEV, epss 0.2, priority 21", got)
+	}
+	if got := store.set["new-epss"]; got.kev || got.epss == nil || *got.epss != 0.7 {
+		t.Errorf("new-epss = %+v, want epss 0.7, not KEV", got)
+	}
+	if got := store.set["unseen"]; got.epss == nil || *got.epss != prior {
+		t.Errorf("unseen = %+v, want its epss %v kept", got, prior)
 	}
 }

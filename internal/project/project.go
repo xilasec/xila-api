@@ -332,6 +332,62 @@ func (r *Repository) SetPriorityWeights(ctx context.Context, id string, raw []by
 	return nil
 }
 
+// InstanceWeights returns the instance-wide priority weight override as
+// stored (nil = the shipped defaults).
+func (r *Repository) InstanceWeights(ctx context.Context) ([]byte, error) {
+	var raw []byte
+	if err := r.db.QueryRow(ctx, `SELECT weights FROM priority_settings`).Scan(&raw); err != nil {
+		return nil, fmt.Errorf("get instance priority weights: %w", err)
+	}
+	return raw, nil
+}
+
+// SetInstanceWeights stores the instance-wide override (nil clears it).
+func (r *Repository) SetInstanceWeights(ctx context.Context, raw []byte) error {
+	if _, err := r.db.Exec(ctx, `UPDATE priority_settings SET weights = $1, updated_at = now()`, raw); err != nil {
+		return fmt.Errorf("set instance priority weights: %w", err)
+	}
+	return nil
+}
+
+// WeightOverride is one project's own priority weight override.
+type WeightOverride struct {
+	ProjectID, Name string
+	Raw             []byte
+}
+
+// WeightOverrides lists every project that overrides priority weights:
+// what a change of the instance weights must still validate against.
+func (r *Repository) WeightOverrides(ctx context.Context) ([]WeightOverride, error) {
+	rows, err := r.db.Query(ctx, `SELECT id, name, priority_weights FROM projects WHERE priority_weights IS NOT NULL ORDER BY name, id`)
+	if err != nil {
+		return nil, fmt.Errorf("list priority weight overrides: %w", err)
+	}
+	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (WeightOverride, error) {
+		var o WeightOverride
+		err := row.Scan(&o.ProjectID, &o.Name, &o.Raw)
+		return o, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list priority weight overrides: %w", err)
+	}
+	return out, nil
+}
+
+// IDsWithFindings lists the projects that have findings: what to
+// reprioritize after the instance weights change.
+func (r *Repository) IDsWithFindings(ctx context.Context) ([]string, error) {
+	rows, err := r.db.Query(ctx, `SELECT id FROM projects p WHERE EXISTS (SELECT 1 FROM findings f WHERE f.project_id = p.id) ORDER BY id`)
+	if err != nil {
+		return nil, fmt.Errorf("list projects with findings: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("list projects with findings: %w", err)
+	}
+	return ids, nil
+}
+
 // TriageCarrySettings returns a project's triage-carry configuration: whether
 // a manual false_positive / wont_fix / reopen decision propagates to the
 // project's other versions, and the branch-name regex scoping which versions

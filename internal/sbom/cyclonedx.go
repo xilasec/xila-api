@@ -219,20 +219,80 @@ func buildCycloneDocument(doc cycloneDoc) (Document, error) {
 // returning each bom-ref's distance from it: 1 = the project depends on it
 // directly, 2+ = it came along with something else. Refs the graph never reaches
 // (or a BOM with no graph at all) are simply absent — unknown, not zero.
+//
+// Some generators declare a root the graph never leaves: syft's
+// metadata.component is the scanned directory (".", type file) with no edges,
+// while the application itself (package.json's package, the Maven module) is
+// an ordinary component at the top of the graph. Then the walk starts from the
+// graph's own roots instead (see inferredDepths).
 func cycloneDepths(doc cycloneDoc) map[string]int {
-	root := doc.Metadata.Component.BomRef
-	if root == "" || len(doc.Dependencies) == 0 {
+	if len(doc.Dependencies) == 0 {
 		return nil
 	}
 	edges := make(map[string][]string, len(doc.Dependencies))
+	order := make([]string, 0, len(doc.Dependencies))
 	for _, d := range doc.Dependencies {
+		if _, ok := edges[d.Ref]; !ok {
+			order = append(order, d.Ref)
+		}
 		edges[d.Ref] = append(edges[d.Ref], d.DependsOn...)
 	}
+	if root := doc.Metadata.Component.BomRef; root != "" && len(edges[root]) > 0 {
+		return walkDepths(edges, []string{root}, map[string]int{})
+	}
+	return inferredDepths(edges, order)
+}
 
-	depths := map[string]int{}
-	queue := []string{root}
-	seen := map[string]bool{root: true}
-	for depth := 1; len(queue) > 0; depth++ {
+// inferredDepths handles a graph whose declared root has no edges. Its roots
+// are the refs that depend on something and that nothing depends on. When one
+// of them reaches most of the graph, it is the application: depths count from
+// it, exactly as from a declared root. Otherwise (a Go build list, where syft
+// links no main module) no root stands for the project, and the roots are
+// taken to be what the project depends on directly. Labelling a transitive
+// package direct only forgoes a discount, never hides a finding, so where the
+// two readings disagree this one errs on the side of full priority.
+func inferredDepths(edges map[string][]string, order []string) map[string]int {
+	child := map[string]bool{}
+	for _, deps := range edges {
+		for _, d := range deps {
+			child[d] = true
+		}
+	}
+	var roots []string
+	for _, ref := range order {
+		if !child[ref] && len(edges[ref]) > 0 {
+			roots = append(roots, ref)
+		}
+	}
+	if len(roots) == 0 {
+		return nil // a cycle all the way down: no top to count from
+	}
+	nodes := len(child)
+	for _, r := range roots {
+		if reach := walkDepths(edges, []string{r}, map[string]int{}); 2*len(reach) > nodes {
+			return reach
+		}
+	}
+	depths := make(map[string]int, len(roots))
+	for _, r := range roots {
+		depths[r] = 1
+	}
+	return walkDepths(edges, roots, depths)
+}
+
+// walkDepths records the shortest distance of every ref reachable from
+// starts, one more than the deepest depth already in depths (0 when empty).
+// The starts themselves are not recorded: they are either the root, which
+// is not a dependency, or already in depths.
+func walkDepths(edges map[string][]string, starts []string, depths map[string]int) map[string]int {
+	seen := make(map[string]bool, len(starts))
+	base := 0
+	for _, s := range starts {
+		seen[s] = true
+		base = max(base, depths[s])
+	}
+	queue := starts
+	for depth := base + 1; len(queue) > 0; depth++ {
 		var next []string
 		for _, ref := range queue {
 			for _, child := range edges[ref] {
