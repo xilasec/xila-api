@@ -242,7 +242,10 @@ tracked (`vuln_policy_matches`: what was applied, and what it was before), so
 a later evaluation (`ApplyToProject`/`EvaluateAll`, on `VULN_POLICY_EVAL_INTERVAL`
 and after every policy write) can revert exactly what it set when the policy
 stops matching, is disabled or deleted, or falls outside its validity window,
-the same way an expired triage exception reopens a finding. The overturn guard
+the same way an expired triage exception reopens a finding. One policy is
+seeded by migration (000138, kernel-header packages `not_affected`), once and
+never recreated, so an admin's delete sticks; it is otherwise an ordinary row.
+The overturn guard
 compares the finding's *current* state against what the engine itself last
 recorded, never against "is it still open": once something else (a person, a
 different mechanism) moves a finding away from that recorded state, the policy

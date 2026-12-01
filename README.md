@@ -1853,6 +1853,14 @@ purl/group/license/scope/direct`, `vulnerability.id/aliases/severity/cvss/
 epss/kev/cwes/published` (`published` is always unknown, findings carry no
 disclosure date), `project.name/tags/criticality/custom`), plus:
 
+One policy ships built in and on: **Kernel headers are not the running
+kernel** marks OS kernel-header packages (`linux-libc-dev`, `linux-headers-*`,
+`kernel-headers`) `not_affected` (`code_not_present`). Debian files every
+kernel CVE against them, about 10k findings in a slim Python image, though a
+container runs its host's kernel (Grype skips them the same way). Disable it
+in Settings → Vulnerability policies to see them again; that reopens exactly
+the findings it set.
+
 - An `analysis` (optional): `state`: `not_affected`/`false_positive` both set
   the finding `false_positive` (Dependency-Track keeps them as distinct
   justifications of the same outcome, like VEX's `not_affected`/`fixed`),
