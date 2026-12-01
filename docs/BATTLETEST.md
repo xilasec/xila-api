@@ -85,12 +85,18 @@ finding on dompurify 3.2.7 remained after the current SBOM moved to 3.4.7.
 
 ## Known limits
 
-- **Kernel headers in images.** Trivy reports every kernel CVE against
-  `linux-libc-dev` (python:3.11.4-slim: about 10,000 of its 10,334 findings,
-  and KEV kernel CVEs fill the top 10), although a container runs the host's
-  kernel. Grype ignores kernel-header packages by default. Xila reports what
-  the scanner says; a triage rule (package `linux-libc-dev`, category
-  container) is the way to quiet it until we decide on a shipped default.
+- **Kernel headers in images (resolved by default, switchable).** Trivy
+  reports every kernel CVE against `linux-libc-dev` (python:3.11.4-slim: 9,582
+  of its 10,334 findings, and KEV kernel CVEs filled the top 10), although a
+  container runs the host's kernel. Grype ignores kernel-header packages by
+  default. Xila ships a built-in vulnerability policy, on by default
+  (migration 000138, Settings → Vulnerability policies, "Kernel headers are
+  not the running kernel"), that marks OS kernel-header packages
+  (`linux-libc-dev`, `linux-headers-*`, `kernel-headers`) not affected, with
+  the reason recorded. Turning it off reopens exactly what it set. On an
+  existing install the startup sweep applies it (9,582 findings in about
+  100 s); it adds about a third to the ingest of such an image (108 s → 144 s
+  for 10k findings), since the policy engine writes per finding.
 - **SBOM-derived findings are per project, not per image.** The advisory
   matcher (`osv`) and component policies (`policy`) produce one finding per
   package across the project's current SBOMs, without an asset, so they don't
