@@ -75,6 +75,7 @@ export const SETTINGS_NAV = [
 	{
 		key: 'nav.group.automation',
 		items: [
+			{ href: '/priority-weights', key: 'nav.priorityWeights', desc: 'settings.desc.priorityWeights', admin: true },
 			{ href: '/triage-rules', key: 'nav.triageRules', desc: 'settings.desc.triageRules', admin: true },
 			{ href: '/vuln-policies', key: 'nav.vulnPolicies', desc: 'settings.desc.vulnPolicies', admin: true },
 			{ href: '/custom-fields', key: 'nav.customFields', desc: 'settings.desc.customFields', admin: true, feature: 'custom_fields' },

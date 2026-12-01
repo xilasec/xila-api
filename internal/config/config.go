@@ -507,6 +507,10 @@ type HTTP struct {
 	WriteTimeout time.Duration
 	IdleTimeout  time.Duration
 	BodyLimit    int // max request body in bytes (scan/SBOM uploads can be large)
+	// DecompressedBodyLimit caps a Content-Encoding (gzip…) body once
+	// decompressed: compressed uploads may carry a report larger than
+	// BodyLimit, but never an unbounded one.
+	DecompressedBodyLimit int
 }
 
 // DB holds PostgreSQL connection + pool settings.
@@ -752,6 +756,8 @@ func Load() (Config, error) {
 			WriteTimeout: getdur("HTTP_WRITE_TIMEOUT", 30*time.Second),
 			IdleTimeout:  getdur("HTTP_IDLE_TIMEOUT", 60*time.Second),
 			BodyLimit:    getint("HTTP_BODY_LIMIT_MB", 32) * 1024 * 1024,
+			// A Trivy report of a large Debian image is ~60 MB of JSON.
+			DecompressedBodyLimit: getint("HTTP_DECOMPRESSED_BODY_LIMIT_MB", 256) * 1024 * 1024,
 		},
 		DB: DB{
 			Host:                 getenv("DB_HOST", "localhost"),

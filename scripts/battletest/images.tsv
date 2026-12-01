@@ -1,0 +1,22 @@
+# Container-image corpus: one project ("containers") holding several images,
+# each scanned at successive versions, as a registry or CI would over time.
+# Rows are replayed in this order; an image's asset is its repository without
+# the tag, so every version of it is one asset (one auto-close scope).
+# Columns (tab-separated): project  image (repository)  tag
+#
+# alpine:  OS packages (apk); a base-image upgrade should close what it fixed.
+# nginx:   a second alpine image in the same project: findings shared with
+#          alpine must stay per image, and scanning one never closes another's.
+# node:    OS packages plus npm packages inside the image (lang-pkgs).
+# python:  Debian (dpkg) plus pip packages; trivy and grype disagree most here.
+project	image	tag
+containers	docker.io/library/alpine	3.16.0
+containers	docker.io/library/nginx	1.22.0-alpine
+containers	docker.io/library/node	16.13.0-alpine
+containers	docker.io/library/python	3.9.7-slim
+containers	docker.io/library/alpine	3.18.0
+containers	docker.io/library/nginx	1.24.0-alpine
+containers	docker.io/library/node	18.20.0-alpine
+containers	docker.io/library/python	3.11.4-slim
+containers	docker.io/library/alpine	3.20.3
+containers	docker.io/library/nginx	1.27.2-alpine

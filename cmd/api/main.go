@@ -375,7 +375,21 @@ func run() error {
 		exploitSvc = exploitintel.NewService(exploitRepo, feeds, netguard.NewClient(10*time.Minute), findingRepo).
 			WithCRA(craSvc).WithNotifier(notifySvc).WithGate(gateEval)
 	}
+	kevCatalogs, err := enrichment.KEVCatalogs(cfg.Enrich.KEVSources, cfg.Enrich.KEVURLs, cfg.SecretGetter("VULNCHECK_API_TOKEN", cfg.Enrich.VulnCheckToken),
+		netguard.NewClient(5*time.Minute))
+	if err != nil {
+		return fmt.Errorf("KEV_SOURCES: %w", err)
+	}
+	enrichSvc := enrichment.NewService(findingRepo, enrichment.NewHTTPSource(), kevCatalogs,
+		enrichment.NewKEVRepository(db), notifySvc).WithCRA(craSvc).WithEPSSCache(enrichment.NewEPSSRepository(db))
+
 	appliers := []scan.Applier{reacher}
+	// EPSS/KEV from what the schedule stored (no network), right after
+	// reachability so the priority it writes carries both, and before
+	// everything that reads KEV (triage rules, exploit intel, the gate).
+	if cfg.Enrich.Enabled {
+		appliers = append(appliers, enrichSvc)
+	}
 	if exploitSvc != nil {
 		appliers = append(appliers, exploitSvc)
 	}
@@ -397,7 +411,7 @@ func run() error {
 	ingestSvc := scan.NewService(scanRepo, findingRepo, projectRepo, parsers, notifySvc, appliers, scanRepo).
 		WithFollowUps(remediationSvc).
 		WithSkipUnchanged(cfg.Ingest.SkipUnchanged).
-		WithHostAssets(assetRepo).
+		WithAssets(assetRepo).
 		WithPayloadStore(payloadStore).
 		WithCustomParsers(customParserSvc).
 		WithGate(gateEval)
@@ -546,14 +560,6 @@ func run() error {
 		// re-evaluate so outdated/age conditions judge them immediately too.
 		sbomSvc.WithPackageMeta(policySvc.AfterRefresh(pkgmetaSvc))
 	}
-
-	kevCatalogs, err := enrichment.KEVCatalogs(cfg.Enrich.KEVSources, cfg.Enrich.KEVURLs, cfg.SecretGetter("VULNCHECK_API_TOKEN", cfg.Enrich.VulnCheckToken),
-		netguard.NewClient(5*time.Minute))
-	if err != nil {
-		return fmt.Errorf("KEV_SOURCES: %w", err)
-	}
-	enrichSvc := enrichment.NewService(findingRepo, enrichment.NewHTTPSource(), kevCatalogs,
-		enrichment.NewKEVRepository(db), notifySvc).WithCRA(craSvc)
 
 	engagementRepo := engagement.NewRepository(db)
 	findingTemplates := findingtemplate.NewRepository(db)
@@ -860,9 +866,24 @@ func run() error {
 	}
 }
 
-// runEnrichment refreshes exploit intel on an interval until the context ends.
-// Failures (e.g. offline) are logged, not fatal.
+// runEnrichment refreshes exploit intel now and then on an interval until the
+// context ends. The first run is immediate: a fresh install (or one whose
+// leader just changed) would otherwise rank every finding by severity alone,
+// and miss every KEV, for a whole interval (6h by default).
 func runEnrichment(ctx context.Context, svc *enrichment.Service, interval time.Duration, notifier *notify.Service) {
+	run := func() {
+		start := time.Now()
+		res, err := svc.Enrich(ctx)
+		observability.RecordJob(ctx, "enrichment", start, err)
+		notifier.ReportJobResult(ctx, "enrichment", err)
+		if err != nil {
+			slog.WarnContext(ctx, "enrichment run failed", "error", err)
+			return
+		}
+		slog.InfoContext(ctx, "enrichment run complete", "findings_updated", res.Findings,
+			"kev_sources", res.KEV, "kev_failed", len(res.KEVFailed))
+	}
+	run()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -870,16 +891,7 @@ func runEnrichment(ctx context.Context, svc *enrichment.Service, interval time.D
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			start := time.Now()
-			res, err := svc.Enrich(ctx)
-			observability.RecordJob(ctx, "enrichment", start, err)
-			notifier.ReportJobResult(ctx, "enrichment", err)
-			if err != nil {
-				slog.WarnContext(ctx, "enrichment run failed", "error", err)
-				continue
-			}
-			slog.InfoContext(ctx, "enrichment run complete", "findings_updated", res.Findings,
-				"kev_sources", res.KEV, "kev_failed", len(res.KEVFailed))
+			run()
 		}
 	}
 }
@@ -1568,7 +1580,7 @@ func newParserRegistry() *scanner.Registry {
 		scanner.NewHadolint(), scanner.NewKICS(), scanner.NewESLint(), scanner.NewYarnAudit(), scanner.NewNJSScan(),
 		scanner.NewSonarQube(), scanner.NewCheckmarx(), scanner.NewVeracode(), scanner.NewMend(),
 		scanner.NewNessus(), scanner.NewOpenVAS(), scanner.NewQualys(), scanner.NewAcunetix(), scanner.NewInvicti(), scanner.NewTestSSL(), scanner.NewCryptoLyzer(), scanner.NewDrHeader(),
-		scanner.NewBearer(), scanner.NewMobSF(), scanner.NewJFrogXray(), scanner.NewAWSInspector2(), scanner.NewAWSSecurityHub(),
+		scanner.NewBearer(), scanner.NewMobSF(), scanner.NewJFrogXray(), scanner.NewAWSInspector2(), scanner.NewAWSSecurityHub(), scanner.NewGCPSCC(),
 		scanner.NewNancy(), scanner.NewCloudSploit(), scanner.NewArachni(), scanner.NewSpotBugs(), scanner.NewFortify(), scanner.NewSteampipe(),
 	)
 }

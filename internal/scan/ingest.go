@@ -27,6 +27,10 @@ var ErrProjectNotFound = errors.New("project not found")
 // ErrUnknownScanner is returned when no parser is registered for the scanner.
 var ErrUnknownScanner = errors.New("unknown scanner")
 
+// ErrInvalidAsset is returned when an upload names its asset in a way that
+// can't be resolved (unknown type, or combined with asset_id / split_assets).
+var ErrInvalidAsset = errors.New("invalid asset")
+
 // projectChecker verifies a project exists before ingestion.
 type projectChecker interface {
 	Exists(ctx context.Context, id string) (bool, error)
@@ -72,6 +76,13 @@ type scanStore interface {
 type IngestRequest struct {
 	ProjectID string
 	AssetID   string // optional: attribute the scan + its findings to an asset
+	// Asset names the asset by identifier instead of id (exclusive with
+	// AssetID): the project's asset of type AssetType with that identifier,
+	// created on first use. This is how CI names an image (its repository,
+	// without the tag, so every build of it is one asset with one auto-close
+	// scope) without looking up ids.
+	Asset     string
+	AssetType domain.AssetType
 	Scanner   string
 	// Format selects the parser (e.g. "sarif") when the wire format differs from
 	// the tool. Empty means the parser is keyed by Scanner (native formats).
@@ -93,12 +104,15 @@ type IngestRequest struct {
 	// SplitAssets attributes each finding to the host asset of the machine it
 	// names (multi-host infrastructure scans); exclusive with AssetID.
 	SplitAssets bool
+	// SourceRoot is the directory the scanner ran in (optional). Absolute file
+	// paths under it are stored relative to it.
+	SourceRoot string
 }
 
-// hostResolver finds or creates a project's host assets by name
+// assetResolver finds or creates a project's assets by type and identifier
 // (asset.Repository satisfies it).
-type hostResolver interface {
-	ResolveHosts(ctx context.Context, projectID string, hosts []string) (map[string]string, error)
+type assetResolver interface {
+	Resolve(ctx context.Context, projectID string, t domain.AssetType, identifiers []string) (map[string]string, error)
 }
 
 // parserKey selects the parser: an explicit format wins, else the scanner name.
@@ -120,9 +134,10 @@ type Service struct {
 	// followUps run after dedup, on the scan's final findings (see WithFollowUps).
 	followUps []Applier
 	jobs      jobStore // optional (required for async Enqueue)
-	// hosts resolves split-assets scans' host assets (optional; without it a
-	// split scan keeps every finding on its own target).
-	hosts hostResolver
+	// assets resolves split-assets scans' host assets and assets named by
+	// identifier (optional; without it a split scan keeps every finding on its
+	// own target and an upload naming an asset is refused).
+	assets assetResolver
 	// payloads is where a queued job's raw upload lives between Enqueue and
 	// ProcessJob when INGEST_PAYLOAD_STORE=s3 (see WithPayloadStore). Nil
 	// keeps payloads in scan_jobs.payload (the default).
@@ -339,6 +354,13 @@ func (s *Service) createScan(ctx context.Context, req IngestRequest) (Scan, erro
 	if req.AssetID != "" {
 		assetID = &req.AssetID
 	}
+	if req.Asset != "" {
+		id, err := s.namedAsset(ctx, req)
+		if err != nil {
+			return Scan{}, err
+		}
+		assetID = &id
+	}
 	name, kind := req.Branch, "branch"
 	if req.Release != "" {
 		name, kind = req.Release, "release"
@@ -357,6 +379,7 @@ func (s *Service) createScan(ctx context.Context, req IngestRequest) (Scan, erro
 		Kind:         kind,
 		EngagementID: engagementID,
 		SplitAssets:  req.SplitAssets,
+		SourceRoot:   req.SourceRoot,
 	})
 }
 
@@ -386,6 +409,11 @@ func (s *Service) runPipeline(ctx context.Context, sc Scan, raw io.Reader, forma
 			return Scan{}, errors.Join(err, ferr)
 		}
 		return Scan{}, fmt.Errorf("parse scan: %w", err)
+	}
+
+	// Before anything keys on the path (the fingerprint, the content hash).
+	for i := range parsed {
+		parsed[i].FilePath = relativePath(parsed[i].FilePath, sc.SourceRoot)
 	}
 
 	hostAsset, err := s.hostAssets(ctx, sc, parsed)
@@ -685,35 +713,59 @@ func toFinding(projectID, scannerName, scanID string, assetID *string, pf scanne
 		metadata = map[string]any{}
 	}
 	return finding.Finding{
-		ProjectID:      projectID,
-		AssetID:        assetID,
-		Fingerprint:    fingerprint(scannerName, pf),
-		Scanner:        scannerName,
-		Category:       pf.Category,
-		RuleID:         pf.RuleID,
-		Title:          pf.Title,
-		Description:    pf.Description,
-		Severity:       pf.Severity,
-		CWE:            pf.CWE,
-		CVE:            pf.CVE,
-		FilePath:       pf.FilePath,
-		Line:           pf.Line,
-		PackageName:    pf.Package,
-		PackageVersion: pf.PackageVersion,
-		FixedVersion:   pf.FixedVersion,
-		Purl:           pf.Purl,
-		CVSS:           pf.CVSS,
-		URL:            pf.URL,
-		Metadata:       metadata,
-		LastScanID:     &scanID,
+		ProjectID:   projectID,
+		AssetID:     assetID,
+		Fingerprint: fingerprint(scannerName, assetID, pf),
+		// An asset-less (or pre-upgrade) copy of it is adopted, not duplicated.
+		AdoptFingerprint: fingerprint(scannerName, nil, pf),
+		Scanner:          scannerName,
+		Category:         pf.Category,
+		RuleID:           pf.RuleID,
+		Title:            pf.Title,
+		Description:      pf.Description,
+		Severity:         pf.Severity,
+		CWE:              pf.CWE,
+		CVE:              pf.CVE,
+		FilePath:         pf.FilePath,
+		Line:             pf.Line,
+		PackageName:      pf.Package,
+		PackageVersion:   pf.PackageVersion,
+		FixedVersion:     pf.FixedVersion,
+		Purl:             pf.Purl,
+		CVSS:             pf.CVSS,
+		URL:              pf.URL,
+		Metadata:         metadata,
+		LastScanID:       &scanID,
 	}
+}
+
+// relativePath strips root (the directory the scanner ran in) from an
+// absolute path under it: osv-scanner, ESLint, gosec, tfsec and others report
+// absolute paths, which would otherwise make the checkout's location part of
+// every finding's identity. Paths outside root, relative paths and an empty
+// root are returned unchanged; a file:// URI (SARIF) is handled like a path.
+func relativePath(p, root string) string {
+	root = strings.TrimRight(strings.ReplaceAll(root, `\`, "/"), "/")
+	if root == "" || p == "" {
+		return p
+	}
+	for _, prefix := range []string{"", "file://"} {
+		cand := strings.ReplaceAll(strings.TrimPrefix(p, prefix), `\`, "/")
+		if prefix != "" && cand == strings.ReplaceAll(p, `\`, "/") {
+			continue // no such prefix
+		}
+		if rest, ok := strings.CutPrefix(cand, root+"/"); ok && rest != "" {
+			return rest
+		}
+	}
+	return p
 }
 
 // fingerprint is the stable identity of a finding within a project. It is
 // intentionally independent of the installed package version and line content
 // so that a finding persists across scans until it is actually fixed (which
 // changes location/rule and thus stops it reappearing).
-func fingerprint(scannerName string, pf scanner.ParsedFinding) string {
+func fingerprint(scannerName string, assetID *string, pf scanner.ParsedFinding) string {
 	parts := []string{
 		scannerName,
 		string(pf.Category),
@@ -721,7 +773,17 @@ func fingerprint(scannerName string, pf scanner.ParsedFinding) string {
 		pf.FilePath,
 		pf.Package,
 	}
-	if pf.Line != nil {
+	if assetID != nil {
+		// The same package CVE in two images of one project is two findings,
+		// each closed by its own image's rebuild: the asset is part of the
+		// identity. (Findings with no asset keep the original formula.)
+		parts = append(parts, "asset:"+*assetID)
+	}
+	switch {
+	case pf.MatchKey != "":
+		// The tool's own match identity survives code moving; the line doesn't.
+		parts = append(parts, "match:"+pf.MatchKey)
+	case pf.Line != nil:
 		parts = append(parts, strconv.Itoa(*pf.Line))
 	}
 	sum := sha256.Sum256([]byte(strings.Join(parts, "|")))
@@ -760,7 +822,9 @@ func contentHash(scannerName string, parsed []scanner.ParsedFinding, closeMissin
 		cve := append([]string(nil), pf.CVE...)
 		sort.Strings(cve)
 		canon[i] = canonicalFinding{
-			Fingerprint:    fingerprint(scannerName, pf),
+			// The target's asset is the same for every finding of the scan
+			// (the hash is only compared within one target), so it is left out.
+			Fingerprint:    fingerprint(scannerName, nil, pf),
 			Category:       pf.Category,
 			RuleID:         pf.RuleID,
 			Title:          pf.Title,
@@ -797,7 +861,7 @@ func contentHash(scannerName string, parsed []scanner.ParsedFinding, closeMissin
 // findings name (scanner.HostOf), creating the missing ones. Findings that name
 // no host stay on the scan's own target. nil when the scan isn't split.
 func (s *Service) hostAssets(ctx context.Context, sc Scan, parsed []scanner.ParsedFinding) (map[string]string, error) {
-	if !sc.SplitAssets || s.hosts == nil {
+	if !sc.SplitAssets || s.assets == nil {
 		return nil, nil
 	}
 	seen := map[string]bool{}
@@ -811,15 +875,42 @@ func (s *Service) hostAssets(ctx context.Context, sc Scan, parsed []scanner.Pars
 	if len(hosts) == 0 {
 		return nil, nil
 	}
-	ids, err := s.hosts.ResolveHosts(ctx, sc.ProjectID, hosts)
+	ids, err := s.assets.Resolve(ctx, sc.ProjectID, domain.AssetHost, hosts)
 	if err != nil {
 		return nil, fmt.Errorf("host assets: %w", err)
 	}
 	return ids, nil
 }
 
-// WithHostAssets lets split-assets scans find and create host assets.
-func (s *Service) WithHostAssets(h hostResolver) *Service {
-	s.hosts = h
+// namedAsset resolves the asset an upload names by identifier, creating it
+// on first use.
+func (s *Service) namedAsset(ctx context.Context, req IngestRequest) (string, error) {
+	if req.AssetID != "" {
+		return "", fmt.Errorf("%w: give asset or asset_id, not both", ErrInvalidAsset)
+	}
+	if req.SplitAssets {
+		return "", fmt.Errorf("%w: give asset or split_assets, not both", ErrInvalidAsset)
+	}
+	if !req.AssetType.Valid() {
+		return "", fmt.Errorf("%w: unknown asset type %q", ErrInvalidAsset, req.AssetType)
+	}
+	if s.assets == nil {
+		return "", fmt.Errorf("%w: naming an asset is not configured", ErrInvalidAsset)
+	}
+	ids, err := s.assets.Resolve(ctx, req.ProjectID, req.AssetType, []string{req.Asset})
+	if err != nil {
+		return "", fmt.Errorf("resolve asset: %w", err)
+	}
+	id, ok := ids[req.Asset]
+	if !ok {
+		return "", fmt.Errorf("resolve asset: %q was not created", req.Asset)
+	}
+	return id, nil
+}
+
+// WithAssets lets split-assets scans find and create host assets, and
+// uploads name their asset by identifier.
+func (s *Service) WithAssets(a assetResolver) *Service {
+	s.assets = a
 	return s
 }

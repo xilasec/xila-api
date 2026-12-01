@@ -31,32 +31,39 @@ type Finding struct {
 	// VersionID is the project version (branch / release) this finding lives on.
 	// On upsert it may be left empty: it is then taken from LastScanID's scan, or
 	// the project's default version when there is no scan.
-	VersionID      string               `json:"version_id"`
-	Fingerprint    string               `json:"fingerprint"`
-	Scanner        string               `json:"scanner"`
-	Category       domain.Category      `json:"category"`
-	RuleID         string               `json:"rule_id"`
-	Title          string               `json:"title"`
-	Description    string               `json:"description"`
-	Severity       domain.Severity      `json:"severity"`
-	CWE            *int                 `json:"cwe"`
-	CVE            []string             `json:"cve"`
-	FilePath       string               `json:"file_path"`
-	Line           *int                 `json:"line"`
-	PackageName    string               `json:"package_name"`
-	PackageVersion string               `json:"package_version"`
-	FixedVersion   string               `json:"fixed_version"`
-	Purl           string               `json:"purl"`
-	URL            string               `json:"url"`
-	Metadata       map[string]any       `json:"metadata"`
-	Status         domain.FindingStatus `json:"status"`
-	FirstSeenAt    time.Time            `json:"first_seen_at"`
-	LastSeenAt     time.Time            `json:"last_seen_at"`
-	FirstScanID    *string              `json:"first_scan_id"`
-	LastScanID     *string              `json:"last_scan_id"`
-	ResolvedAt     *time.Time           `json:"resolved_at"`
-	CreatedAt      time.Time            `json:"created_at"`
-	UpdatedAt      time.Time            `json:"updated_at"`
+	VersionID   string `json:"version_id"`
+	Fingerprint string `json:"fingerprint"`
+	// AdoptFingerprint (upsert only, not stored) is the fingerprint this
+	// finding has without its asset. UpsertBatch first hands an existing
+	// finding with that fingerprint, asset-less or on this same asset (one
+	// filed before the asset joined the identity), this finding's identity, so
+	// it keeps its triage and history instead of being recreated (and the
+	// asset-less copy left open forever).
+	AdoptFingerprint string               `json:"-"`
+	Scanner          string               `json:"scanner"`
+	Category         domain.Category      `json:"category"`
+	RuleID           string               `json:"rule_id"`
+	Title            string               `json:"title"`
+	Description      string               `json:"description"`
+	Severity         domain.Severity      `json:"severity"`
+	CWE              *int                 `json:"cwe"`
+	CVE              []string             `json:"cve"`
+	FilePath         string               `json:"file_path"`
+	Line             *int                 `json:"line"`
+	PackageName      string               `json:"package_name"`
+	PackageVersion   string               `json:"package_version"`
+	FixedVersion     string               `json:"fixed_version"`
+	Purl             string               `json:"purl"`
+	URL              string               `json:"url"`
+	Metadata         map[string]any       `json:"metadata"`
+	Status           domain.FindingStatus `json:"status"`
+	FirstSeenAt      time.Time            `json:"first_seen_at"`
+	LastSeenAt       time.Time            `json:"last_seen_at"`
+	FirstScanID      *string              `json:"first_scan_id"`
+	LastScanID       *string              `json:"last_scan_id"`
+	ResolvedAt       *time.Time           `json:"resolved_at"`
+	CreatedAt        time.Time            `json:"created_at"`
+	UpdatedAt        time.Time            `json:"updated_at"`
 	// Enrichment / prioritization.
 	CVSS     *float64 `json:"cvss"`
 	EPSS     *float64 `json:"epss"`
@@ -308,6 +315,7 @@ func (r *Repository) UpsertBatch(ctx context.Context, fs []Finding, actor string
 		if actor != "" {
 			b.Queue(`SELECT set_config('xila.actor', $1, true)`, actor)
 		}
+		queueAdoptions(b, fs[start:end])
 		for _, f := range fs[start:end] {
 			b.Queue(upsertSQL, upsertArgs(f)...)
 		}
@@ -329,6 +337,40 @@ func (r *Repository) UpsertBatch(ctx context.Context, fs []Finding, actor string
 	return nil
 }
 
+// queueAdoptions queues the AdoptFingerprint renames ahead of the upserts
+// (same implicit transaction): an existing finding on the scan's version
+// whose fingerprint is the asset-less one, with no asset or this asset, and
+// nothing yet holding the new fingerprint, takes the new fingerprint and the
+// asset. One finding is adopted at most once (the first asset to claim it).
+func queueAdoptions(b *pgx.Batch, fs []Finding) {
+	var olds, news, assets, scans, versions []*string
+	for _, f := range fs {
+		if f.AdoptFingerprint == "" || f.AssetID == nil || f.AdoptFingerprint == f.Fingerprint {
+			continue
+		}
+		var version *string
+		if f.VersionID != "" {
+			version = &f.VersionID
+		}
+		olds, news = append(olds, &f.AdoptFingerprint), append(news, &f.Fingerprint)
+		assets, scans, versions = append(assets, f.AssetID), append(scans, f.LastScanID), append(versions, version)
+	}
+	if len(olds) == 0 {
+		return
+	}
+	b.Queue(`
+		UPDATE findings f SET fingerprint = a.new_fp, asset_id = a.asset
+		FROM (
+			SELECT DISTINCT ON (old_fp) old_fp, new_fp, asset,
+				COALESCE(version, (SELECT version_id FROM scans WHERE id = scan)) AS version
+			FROM unnest($1::text[], $2::text[], $3::uuid[], $4::uuid[], $5::uuid[]) AS u(old_fp, new_fp, asset, scan, version)
+		) a
+		WHERE f.project_id = $6 AND f.version_id = a.version AND f.fingerprint = a.old_fp
+		  AND (f.asset_id IS NULL OR f.asset_id = a.asset)
+		  AND NOT EXISTS (SELECT 1 FROM findings n WHERE n.version_id = a.version AND n.fingerprint = a.new_fp)`,
+		olds, news, assets, scans, versions, fs[0].ProjectID)
+}
+
 // upsertSQL inserts a sighting or refreshes the existing one. Note it sets
 // first_scan_id = last_scan_id on insert only — that's how "new this scan" is
 // detected. correlation_key/duplicate_of are deliberately absent: Deduplicate
@@ -342,11 +384,11 @@ const upsertSQL = `
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
 			$15, $16, $17, $18, $20, $19, $19, now(),
-			-- The severity's base weight, the project's own when it set priority
-			-- weights (their JSON keys are the severities); the other factors
-			-- come from the passes that run after the upsert, which read the
-			-- same weights.
-			COALESCE((SELECT (priority_weights ->> $8::text)::float8 FROM projects WHERE id = $1),
+			-- The severity's base weight under the project's priority weights
+			-- (instance and project overrides; their JSON keys are the
+			-- severities); the other factors come from the passes that run
+			-- after the upsert, which read the same weights.
+			COALESCE((project_priority_weights($1) ->> $8::text)::float8,
 			         CASE $8 WHEN 'critical' THEN 15 WHEN 'high' THEN 7 WHEN 'medium' THEN 3 WHEN 'low' THEN 1 ELSE 0 END),
 			$21,
 			COALESCE($22::uuid, (SELECT version_id FROM scans WHERE id = $19), project_version($1, NULL, NULL)),
@@ -360,6 +402,11 @@ const upsertSQL = `
 			cwe           = EXCLUDED.cwe,
 			cve           = EXCLUDED.cve,
 			fixed_version = EXCLUDED.fixed_version,
+			-- Not part of every fingerprint (a Trivy finding is CVE + file +
+			-- package; a SAST match with a tool fingerprint ignores the line),
+			-- so a re-report carries the version and line it was found at now.
+			package_version = EXCLUDED.package_version,
+			line          = EXCLUDED.line,
 			purl          = EXCLUDED.purl,
 			url           = EXCLUDED.url,
 			metadata      = EXCLUDED.metadata,
@@ -681,15 +728,18 @@ func listQuery(f Filter, cols string) (string, []any) {
 		q += fmt.Sprintf(" AND search @@ websearch_to_tsquery('simple', $%d)", len(args))
 		rank = fmt.Sprintf("ts_rank(search, websearch_to_tsquery('simple', $%d))", len(args))
 	}
+	// Every order ends on id: one scan stamps the same last_seen_at (and often
+	// the same priority) on many rows, and without a unique tie-breaker offset
+	// pages overlap, repeating some findings and never returning others.
 	switch {
 	case f.Sort == "priority":
-		q += ` ORDER BY priority DESC, last_seen_at DESC`
+		q += ` ORDER BY priority DESC, last_seen_at DESC, id`
 	case f.Sort == "sla_due":
-		q += ` ORDER BY sla_due_at ASC NULLS LAST, priority DESC`
+		q += ` ORDER BY sla_due_at ASC NULLS LAST, priority DESC, id`
 	case rank != "": // a search without an explicit sort: most relevant first
-		q += ` ORDER BY ` + rank + ` DESC, priority DESC, last_seen_at DESC`
+		q += ` ORDER BY ` + rank + ` DESC, priority DESC, last_seen_at DESC, id`
 	default:
-		q += ` ORDER BY last_seen_at DESC`
+		q += ` ORDER BY last_seen_at DESC, id`
 	}
 	return q, args
 }
@@ -1454,6 +1504,18 @@ func (r *Repository) ListExceptions(ctx context.Context, findingID string) ([]Ex
 //
 // Triaged states (false_positive, risk_accepted, wont_fix) are left untouched;
 // only open/confirmed findings are auto-closed.
+// A dependency finding is not closed when its whole file vanished from the
+// report while the version's current SBOM still lists the package at that
+// version: that is a scanner that failed to read the manifest (Trivy and
+// Grype silently skip a package-lock they can't parse), not an upgrade.
+// Closing would mark every finding of the file remediated, and the next
+// readable report would reopen them all with fresh SLA clocks. A real
+// upgrade, a deleted manifest or an advisory withdrawn while the file still
+// has other findings all close as before, and so does everything when the
+// version has no SBOM. The findings kept stay tied to their earlier scan, so
+// the next scan of the target judges them again. Inventory-derived scanners
+// (osv, policy) are exempt: the SBOM is their report.
+//
 // It returns the ids it closed: closing a finding removes it from its
 // correlation group, so the caller must feed those ids to DeduplicateScan for
 // the group to re-elect a primary.
@@ -1474,6 +1536,18 @@ func (r *Repository) CloseMissing(ctx context.Context, projectID, scanner, scanI
 		                WHERE prev.id = f.last_scan_id
 		                  AND prev.asset_id IS NOT DISTINCT FROM cur.asset_id)
 		     OR (f.last_scan_id IS NULL AND cur.asset_id IS NULL)
+		  )
+		  AND NOT (
+		        $2 NOT IN ('osv', 'policy')
+		    AND f.package_name <> '' AND f.file_path <> ''
+		    AND NOT EXISTS (SELECT 1 FROM findings s
+		                    WHERE s.last_scan_id = $3 AND s.project_id = $1 AND s.file_path = f.file_path)
+		    AND EXISTS (SELECT 1 FROM sbom_components c
+		                WHERE c.sbom_id IN (SELECT DISTINCT ON (artifact) id FROM sboms
+		                                    WHERE project_id = $1 AND version_id = cur.version_id
+		                                    ORDER BY artifact, created_at DESC, id DESC)
+		                  AND ((c.purl <> '' AND f.purl = c.purl)
+		                    OR (lower(f.package_name) = lower(c.name) AND f.package_version = c.version)))
 		  )
 		RETURNING f.id`
 	rows, err := r.db.Query(ctx, q, projectID, scanner, scanID)
@@ -1577,6 +1651,16 @@ func (e Enrichable) Reachability() domain.Reachability {
 // (GHSA/EUVD/CVE), or are flagged KEV (so a flag no catalog backs any more
 // clears).
 func (r *Repository) ListEnrichable(ctx context.Context) ([]Enrichable, error) {
+	return r.listEnrichable(ctx, nil)
+}
+
+// ListEnrichableScan is ListEnrichable narrowed to the findings a scan
+// reported (last_scan_id), for the enrichment pass at ingest.
+func (r *Repository) ListEnrichableScan(ctx context.Context, scanID string) ([]Enrichable, error) {
+	return r.listEnrichable(ctx, &scanID)
+}
+
+func (r *Repository) listEnrichable(ctx context.Context, scanID *string) ([]Enrichable, error) {
 	const q = `SELECT f.id, f.severity, f.cve, f.kev, f.epss, f.title, f.project_id, f.dep_direct, f.dep_scope,
 			COALESCE(f.exploit_maturity, ''), f.malicious,
 			ARRAY(SELECT DISTINCT upper(x) FROM unnest(
@@ -1587,10 +1671,11 @@ func (r *Repository) ListEnrichable(ctx context.Context) ([]Enrichable, error) {
 				|| COALESCE((SELECT aliases FROM private_advisories WHERE id = f.rule_id), '{}')
 			) x WHERE x <> ''),
 			COALESCE((SELECT exposure FROM assets WHERE assets.id = f.asset_id), ''),
-			(SELECT priority_weights FROM projects pw WHERE pw.id = f.project_id)
+			project_priority_weights(f.project_id)
 		FROM findings f
-		WHERE cardinality(f.cve) > 0 OR f.kev OR f.rule_id ~* '^(CVE|GHSA|EUVD)-'`
-	rows, err := r.db.Query(ctx, q)
+		WHERE (cardinality(f.cve) > 0 OR f.kev OR f.rule_id ~* '^(CVE|GHSA|EUVD)-')
+			AND ($1::uuid IS NULL OR f.last_scan_id = $1)`
+	rows, err := r.db.Query(ctx, q, scanID)
 	if err != nil {
 		return nil, fmt.Errorf("list enrichable: %w", err)
 	}
@@ -1934,61 +2019,44 @@ func (r *Repository) deduplicate(ctx context.Context, projectID string, full boo
 		scan = &scanID
 	}
 
-	// 1. Correlation key. Two shapes:
-	//   - CVE findings: min CVE (for determinism) plus what the CVE is *in*: the
-	//     package, or, for a package-less finding (network, DAST: OpenVAS,
-	//     Nessus, nuclei), its location. The same CVE on two hosts is two
-	//     vulnerabilities, never one another's duplicate. Keep in sync with
-	//     migration 000056's backfill.
-	//   - Non-CVE findings (SAST, secrets, IaC, ...): category + file_path +
-	//     line, plus CWE when the finding has one. A finding's key simply omits
-	//     the CWE segment when it has none, so a CWE-bearing and a CWE-less
-	//     report at the same line never share a key (no forced match on an
-	//     absent CWE); two CWE-less reports at the same spot still fall back to
-	//     grouping by location alone. This branch only fires when cve is empty,
-	//     so it never touches a CVE-keyed finding; findings with no
-	//     file_path/line (most DAST without a CVE) still get no key, same as
-	//     before (no fuzzy title matching). Keep in sync with migration
-	//     000089's backfill. A location-keyed group only ever collapses when
-	//     every one of its members is from a *different* scanner (step 2's
-	//     scanner_counts): two rules from the same tool sharing a line/CWE must
-	//     never hide one another, even when a third tool's report is also in
-	//     the group, so the whole group stays ungrouped rather than guess which
-	//     pair to collapse. CVE-keyed groups never consult scanner identity, same
-	//     as before this feature.
+	// 1. Correlation key: the SQL function finding_correlation_key (migration
+	// 000136), the one definition the backfills share. CVE findings key on min
+	// CVE plus the package (Maven as group:artifact from the purl, however a
+	// tool names it) or, package-less, the location: the same CVE on two hosts
+	// is two vulnerabilities. A dependency advisory without a CVE keys on its id
+	// plus the package. Anything else with a file and line keys on category +
+	// file + line (+ CWE when it has one). No key otherwise (no fuzzy title
+	// matching). A location-keyed group only ever collapses when every one of
+	// its members is from a *different* scanner (step 2's scanner_counts): two
+	// rules from the same tool sharing a line/CWE must never hide one another,
+	// even when a third tool's report is also in the group, so the whole group
+	// stays ungrouped rather than guess which pair to collapse. Other groups
+	// never consult scanner identity.
 	// Only rows whose key actually changes are written: dedup runs after every
 	// ingest, and rewriting a whole project's findings each time would churn the
 	// table (dead tuples, WAL, bloat) to store values identical to the old ones.
 	// RETURNING the *pre-update* key (read from the subquery's snapshot) tells us
-	// which groups a moved finding just left. A group is (version, key): the same
-	// CVE on two branches is two independent issues, never one another's duplicate.
+	// which groups a moved finding just left. A group is (version, asset, key):
+	// the same CVE on two branches, or in two images of the project, is two
+	// independent exposures, never one another's duplicate. (A finding never
+	// changes asset: the asset is part of its fingerprint.)
 	rows, err := tx.Query(ctx, `
 		UPDATE findings SET correlation_key = k.key
 		FROM (
-			SELECT id, version_id, correlation_key AS old_key, CASE
-				WHEN cardinality(cve) > 0 AND package_name <> ''
-					THEN lower((SELECT min(c) FROM unnest(cve) c)) || '|' || lower(package_name)
-				WHEN cardinality(cve) > 0 AND file_path <> ''
-					THEN lower((SELECT min(c) FROM unnest(cve) c)) || '@' || lower(file_path)
-				WHEN cardinality(cve) > 0
-					THEN lower((SELECT min(c) FROM unnest(cve) c))
-				WHEN cardinality(cve) = 0 AND file_path <> '' AND line IS NOT NULL AND cwe IS NOT NULL
-					THEN 'loc|' || category || '|' || lower(file_path) || '|' || line::text || '|' || cwe::text
-				WHEN cardinality(cve) = 0 AND file_path <> '' AND line IS NOT NULL
-					THEN 'loc|' || category || '|' || lower(file_path) || '|' || line::text
-				ELSE NULL END AS key
+			SELECT id, version_id, asset_id, correlation_key AS old_key,
+				finding_correlation_key(cve, package_name, purl, file_path, line, cwe, category, rule_id, scanner) AS key
 			FROM findings
 			WHERE project_id = $1
 			  AND ($4::boolean OR last_scan_id = $2 OR id = ANY($3))
 			  AND NOT duplicate_manual
 		) k
 		WHERE findings.id = k.id AND findings.correlation_key IS DISTINCT FROM k.key
-		RETURNING k.version_id::text || '|' || k.old_key`,
+		RETURNING k.version_id::text || '|' || coalesce(k.asset_id::text, '') || '|' || k.old_key`,
 		projectID, scan, ids, full)
 	if err != nil {
 		return 0, fmt.Errorf("dedup keys: %w", err)
 	}
-	var vacated []string // "version|key" groups a finding moved out of
+	var vacated []string // "version|asset|key" groups a finding moved out of
 	for rows.Next() {
 		var old *string
 		if err := rows.Scan(&old); err != nil {
@@ -2011,7 +2079,7 @@ func (r *Repository) deduplicate(ctx context.Context, projectID string, full boo
 	// a reader mid-dedup would otherwise see duplicates surface.
 	tag, err := tx.Exec(ctx, `
 		WITH affected AS (
-			SELECT DISTINCT version_id::text || '|' || correlation_key AS grp FROM findings
+			SELECT DISTINCT version_id::text || '|' || coalesce(asset_id::text, '') || '|' || correlation_key AS grp FROM findings
 			WHERE project_id = $1 AND correlation_key IS NOT NULL
 			  AND ($5::boolean OR last_scan_id = $2 OR id = ANY($3))
 			UNION
@@ -2027,7 +2095,7 @@ func (r *Repository) deduplicate(ctx context.Context, projectID string, full boo
 			SELECT * FROM findings f
 			WHERE f.project_id = $1
 			  AND ($5::boolean
-			       OR f.version_id::text || '|' || f.correlation_key IN (SELECT grp FROM affected)
+			       OR f.version_id::text || '|' || coalesce(f.asset_id::text, '') || '|' || f.correlation_key IN (SELECT grp FROM affected)
 			       OR f.last_scan_id = $2 OR f.id = ANY($3))
 			  AND NOT f.duplicate_manual
 		),
@@ -2041,17 +2109,17 @@ func (r *Repository) deduplicate(ctx context.Context, projectID string, full boo
 			-- tool; otherwise none of its members is marked a duplicate, so one
 			-- tool's second rule on the same line never disappears behind another
 			-- tool's report of a third.
-			SELECT version_id, correlation_key,
+			SELECT version_id, asset_id, correlation_key,
 				count(*) AS grp,
 				count(DISTINCT scanner) AS distinct_scanners
 			FROM scoped
 			WHERE correlation_key IS NOT NULL AND status IN ('open', 'confirmed') AND`+archive.Finding("")+`
-			GROUP BY version_id, correlation_key
+			GROUP BY version_id, asset_id, correlation_key
 		),
 		ranked AS (
 			SELECT id,
 				first_value(id) OVER (
-					PARTITION BY version_id, correlation_key ORDER BY priority DESC, created_at ASC, id ASC
+					PARTITION BY version_id, asset_id, correlation_key ORDER BY priority DESC, created_at ASC, id ASC
 				) AS primary_id
 			FROM scoped
 			-- An archived finding is never elected, nor anyone's duplicate.
@@ -2065,7 +2133,8 @@ func (r *Repository) deduplicate(ctx context.Context, projectID string, full boo
 				ELSE NULL END AS dup
 			FROM scoped s
 			LEFT JOIN ranked r ON r.id = s.id
-			LEFT JOIN scanner_counts sc ON sc.version_id = s.version_id AND sc.correlation_key = s.correlation_key
+			LEFT JOIN scanner_counts sc ON sc.version_id = s.version_id
+				AND sc.asset_id IS NOT DISTINCT FROM s.asset_id AND sc.correlation_key = s.correlation_key
 		)
 		UPDATE findings f SET duplicate_of = t.dup
 		FROM target t
@@ -2185,8 +2254,13 @@ func (r *Repository) ProjectIDsWithFindings(ctx context.Context) ([]string, erro
 // earliest required-action due date any catalog publishes for it, and the
 // recomputed priority.
 func (r *Repository) SetEnrichment(ctx context.Context, id string, epss *float64, kevSources []string, ransomware bool, kevDueDate *time.Time, priority float64) error {
+	// Guarded: enrichment re-stamps every finding on each run (and a scan's on
+	// each ingest); a row already holding these values is not rewritten.
 	const q = `UPDATE findings SET epss = $2, kev = cardinality($3::text[]) > 0, kev_sources = $3,
-		kev_ransomware = cardinality($3::text[]) > 0 AND $5, kev_due_date = $6, priority = $4, updated_at = now() WHERE id = $1`
+		kev_ransomware = cardinality($3::text[]) > 0 AND $5, kev_due_date = $6, priority = $4, updated_at = now()
+		WHERE id = $1 AND (epss IS DISTINCT FROM $2::real OR kev_sources IS DISTINCT FROM $3::text[]
+			OR kev_ransomware IS DISTINCT FROM (cardinality($3::text[]) > 0 AND $5)
+			OR kev_due_date IS DISTINCT FROM $6 OR priority IS DISTINCT FROM $4::real)`
 	if kevSources == nil {
 		kevSources = []string{}
 	}
@@ -2266,6 +2340,11 @@ func (t ReachTarget) Reachability() domain.Reachability {
 // heuristic that lowers priority, so where the evidence is ambiguous it must err
 // toward keeping the finding visible.
 //
+// A finding on an asset whose identifier names an SBOM artifact (an image
+// scanned with --asset and its SBOM uploaded with the same --artifact) matches
+// only that artifact's SBOM: the same package in another image says nothing
+// about this one.
+//
 // The inventory is the finding's own version's current SBOMs; a version with no
 // SBOM of its own (a feature branch scanned in CI, an SBOM only uploaded for
 // main) borrows the default version's, which is the best evidence there is.
@@ -2273,18 +2352,24 @@ func (r *Repository) MatchInventory(ctx context.Context, projectID, scanID strin
 	const q = `
 		SELECT f.id, f.severity, f.epss, f.kev, f.malicious, c.direct, c.depth, c.scope, COALESCE(f.exploit_maturity, ''),
 			COALESCE((SELECT a.exposure FROM assets a WHERE a.id = f.asset_id), ''),
-			(SELECT priority_weights FROM projects pw WHERE pw.id = f.project_id)
+			project_priority_weights(f.project_id)
 		FROM findings f
+		LEFT JOIN assets fa ON fa.id = f.asset_id
 		JOIN LATERAL (
 			SELECT c.direct, c.depth, c.scope
 			FROM sbom_components c
 			WHERE c.project_id = f.project_id
 			  AND c.sbom_id IN (
-			      SELECT DISTINCT ON (artifact) id FROM sboms
+			      SELECT DISTINCT ON (artifact) id FROM sboms s
 			      WHERE project_id = f.project_id
 			        AND version_id = CASE
 			            WHEN EXISTS (SELECT 1 FROM sboms o WHERE o.version_id = f.version_id) THEN f.version_id
 			            ELSE (SELECT id FROM project_versions WHERE project_id = f.project_id AND is_default) END
+			        -- A finding on an asset that has its own SBOM (artifact =
+			        -- the asset's identifier: an image's scan and its SBOM) is
+			        -- matched against that SBOM only, never another image's.
+			        AND (s.artifact = fa.identifier
+			             OR NOT EXISTS (SELECT 1 FROM sboms own WHERE own.project_id = f.project_id AND own.artifact = fa.identifier))
 			      ORDER BY artifact, created_at DESC)
 			  AND (
 			      (f.purl <> '' AND c.purl = f.purl)

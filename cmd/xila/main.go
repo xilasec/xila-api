@@ -12,6 +12,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"net/http"
 	neturl "net/url"
 	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -30,7 +32,7 @@ var version = "dev"
 const usage = `xila — CI client for the Xila security platform
 
 Usage:
-  xila upload --project <id> --scanner <name> [--branch <b> | --release <r>] [flags] <file|->
+  xila upload --project <id> --scanner <name> [--branch <b> | --release <r>] [--asset <image>] [flags] <file|->
   xila upload --project <id> --sbom [--artifact <a> --artifact-version <v>] [flags] <file|->
   xila gate   --project <id> [--branch <b> | --release <r>] [policy flags]
   xila mcp    (stdio MCP server for AI clients; proxies to the server's MCP_ENABLED endpoint)
@@ -43,6 +45,12 @@ gate without --branch evaluates the project's default branch.
 Instead of --project, CI can name the project: --project-name <slug> [--team
 <id|slug>], plus --create to create it in that team on first upload (team
 editor; a project-scoped token never creates one).
+
+A project with several images (or hosts, clusters…) names each scan's asset:
+--asset registry.example.com/team/api (--asset-type, default container_image).
+Each asset is its own auto-close scope, so scanning one image never closes
+another's findings. Name the image without its tag: every build is then one
+asset, and a rebuild that fixed a package closes its findings.
 
 upload --sbom waits for the SBOM's advisory match, policies and reachability
 (--wait, implied by --gate) so the gate judges the new snapshot.
@@ -110,6 +118,28 @@ func newClient(url, token string, retryFor time.Duration, log io.Writer) *client
 
 // do sends a request (retrying per retry.go) and returns the status + body.
 func (c *client) do(method, path, query string, body []byte) (int, []byte, error) {
+	return c.doEncoded(method, path, query, body, "")
+}
+
+// upload sends a report gzipped: image scans run to tens of MB of JSON (a
+// Debian image's Trivy report is ~60 MB), past the server's body limit, and
+// compress about twentyfold. Small bodies go as they are.
+func (c *client) upload(path, query string, body []byte) (int, []byte, error) {
+	if len(body) < 64*1024 {
+		return c.do(http.MethodPost, path, query, body)
+	}
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(body); err != nil {
+		return 0, nil, fmt.Errorf("compress upload: %w", err)
+	}
+	if err := zw.Close(); err != nil {
+		return 0, nil, fmt.Errorf("compress upload: %w", err)
+	}
+	return c.doEncoded(http.MethodPost, path, query, buf.Bytes(), "gzip")
+}
+
+func (c *client) doEncoded(method, path, query string, body []byte, encoding string) (int, []byte, error) {
 	return c.send(func() (*http.Request, error) {
 		var rd io.Reader
 		if body != nil {
@@ -122,6 +152,9 @@ func (c *client) do(method, path, query string, body []byte) (int, []byte, error
 		req.Header.Set("Authorization", "Bearer "+c.token)
 		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
+		}
+		if encoding != "" {
+			req.Header.Set("Content-Encoding", encoding)
 		}
 		return req, nil
 	})
@@ -145,9 +178,17 @@ func globalFlags(fs *flag.FlagSet) (url, token, oidcToken *string) {
 // scanOnlyFlags and sbomOnlyFlags are refused in the other upload mode, so a
 // flag the server would ignore can't look like it took effect.
 var (
-	scanOnlyFlags = []string{"scanner", "format", "commit", "engagement", "force", "split-assets"}
+	scanOnlyFlags = []string{"scanner", "format", "commit", "engagement", "force", "split-assets", "source-root", "asset", "asset-type"}
 	sbomOnlyFlags = []string{"artifact-version", "strict"}
 )
+
+// flagTrue is a boolean flag as a query value: "true", or "" (left out).
+func flagTrue(b bool) string {
+	if b {
+		return "true"
+	}
+	return ""
+}
 
 // uploadTarget is the project an upload goes to: by id, or by name (in team,
 // created there when create is set).
@@ -224,7 +265,10 @@ func cmdUpload(args []string, out, errw io.Writer) int {
 	strict := fs.Bool("strict", false, "with --sbom: validate against the official schema (JSON only)")
 	engagement := fs.String("engagement", "", "engagement id: file the scan as one of its tests")
 	force := fs.Bool("force", false, "process in full even if this report's content hash matches the previous scan (bypasses skip-unchanged)")
+	asset := fs.String("asset", "", "the asset this scan is of, by identifier, created on first use: for an image its repository without the tag (registry.example.com/team/api), so every build is one asset and one image's scan never closes another's findings")
+	assetType := fs.String("asset-type", "container_image", "with --asset: its type (container_image, repository, host, cloud_resource, kubernetes, serverless)")
 	splitAssets := fs.Bool("split-assets", false, "file each finding under the host asset of the machine it names (multi-host infrastructure scans)")
+	sourceRoot := fs.String("source-root", detectSourceRoot(), "the directory the scanner ran in; absolute paths under it are stored relative to it (default: the CI workspace, else the enclosing git checkout, else the working directory; \"\" to send none)")
 	gate := fs.Bool("gate", false, "run the gate after upload; non-zero exit on failure")
 	newOnly := fs.Bool("new", false, "with --gate: evaluate only newly-introduced findings")
 	baseline := fs.String("baseline", "", "with --gate: compare against this baseline branch for new-only (overrides the stored policy's baseline_branch)")
@@ -248,18 +292,15 @@ func cmdUpload(args []string, out, errw io.Writer) int {
 		return 2
 	}
 
-	kind, params := "scans", map[string]string{"scanner": *scanner, "format": *format, "commit": *commit, "engagement_id": *engagement}
-	if *force {
-		params["force"] = "true"
-	}
-	if *splitAssets {
-		params["split_assets"] = "true"
+	kind, params := "scans", map[string]string{"scanner": *scanner, "format": *format, "commit": *commit,
+		"engagement_id": *engagement, "source_root": *sourceRoot, "force": flagTrue(*force), "split_assets": flagTrue(*splitAssets)}
+	if *asset != "" {
+		params["asset"], params["asset_type"] = *asset, *assetType
 	}
 	if *sbom {
-		kind, params = "sboms", map[string]string{"version": *artifactVersion}
-		if *strict {
-			params["strict"] = "true"
-		}
+		kind, params = "sboms", map[string]string{"version": *artifactVersion, "strict": flagTrue(*strict)}
+	} else if *artifact != "" {
+		fmt.Fprintln(errw, "warning: --artifact only applies to --sbom uploads; name a scan's image with --asset")
 	}
 	params["branch"], params["release"], params["artifact"] = *branch, *release, *artifact
 	q := neturl.Values{}
@@ -276,7 +317,7 @@ func cmdUpload(args []string, out, errw io.Writer) int {
 		return 2
 	}
 	c := newClient(*url, bearer, *retryFor, errw)
-	status, body, err := c.do(http.MethodPost, path, "?"+q.Encode(), data)
+	status, body, err := c.upload(path, "?"+q.Encode(), data)
 	if err != nil {
 		fmt.Fprintf(errw, "error: upload failed: %v\n", err)
 		return 2
@@ -614,4 +655,36 @@ func apiError(body []byte) string {
 		return e.Error
 	}
 	return string(body)
+}
+
+// detectSourceRoot guesses the directory a scanner in this job ran in, which
+// the server strips from absolute file paths so a finding's identity doesn't
+// depend on where the checkout lives: the CI system's workspace, else the
+// enclosing git checkout, else the working directory. A wrong guess is
+// harmless (paths outside it are kept as they are); a scanner that ran in a
+// container sees its own mount point, which --source-root names.
+func detectSourceRoot() string {
+	for _, env := range []string{
+		"GITHUB_WORKSPACE",       // GitHub Actions
+		"CI_PROJECT_DIR",         // GitLab CI
+		"BUILD_SOURCESDIRECTORY", // Azure Pipelines
+		"BITBUCKET_CLONE_DIR",    // Bitbucket Pipelines
+		"WORKSPACE",              // Jenkins
+	} {
+		if dir := os.Getenv(env); filepath.IsAbs(dir) {
+			return filepath.Clean(dir)
+		}
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	for dir := cwd; ; dir = filepath.Dir(dir) {
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			return dir
+		}
+		if filepath.Dir(dir) == dir {
+			return cwd
+		}
+	}
 }

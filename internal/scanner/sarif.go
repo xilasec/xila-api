@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -78,7 +80,23 @@ type sarifResult struct {
 			} `json:"region"`
 		} `json:"physicalLocation"`
 	} `json:"locations"`
-	Properties sarifProps `json:"properties"`
+	// PartialFingerprints identify the result across runs independently of
+	// its line (CodeQL's primaryLocationLineHash, GitHub code scanning).
+	PartialFingerprints map[string]string `json:"partialFingerprints"`
+	Properties          sarifProps        `json:"properties"`
+}
+
+// sarifMatchKey is a result's partialFingerprints as one deterministic key
+// ("" when it has none).
+func sarifMatchKey(fps map[string]string) string {
+	keys := slices.Sorted(maps.Keys(fps))
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if v := strings.TrimSpace(fps[k]); v != "" {
+			parts = append(parts, k+"="+v)
+		}
+	}
+	return strings.Join(parts, ";")
 }
 
 // Parse implements Parser.
@@ -110,6 +128,7 @@ func (Sarif) Parse(r io.Reader) ([]ParsedFinding, error) {
 				Line:        line,
 				URL:         rule.HelpURI,
 				Metadata:    map[string]any{"tool": run.Tool.Driver.Name},
+				MatchKey:    sarifMatchKey(res.PartialFingerprints),
 			})
 		}
 	}

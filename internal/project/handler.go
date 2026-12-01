@@ -1,7 +1,6 @@
 package project
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -62,6 +61,9 @@ func (h *Handler) Register(r fiber.Router) {
 	r.Get("/projects/:projectID/priority-weights", h.GetPriorityWeights)
 	r.Put("/projects/:projectID/priority-weights", h.SetPriorityWeights)
 	r.Delete("/projects/:projectID/priority-weights", h.ResetPriorityWeights)
+	r.Get("/priority-weights", h.GetInstanceWeights)
+	r.Put("/priority-weights", h.SetInstanceWeights)
+	r.Delete("/priority-weights", h.ResetInstanceWeights)
 	r.Get("/projects/:projectID/triage-carry", h.GetTriageCarry)
 	r.Put("/projects/:projectID/triage-carry", h.SetTriageCarry)
 	r.Get("/projects/:projectID/versions", h.ListVersions)
@@ -376,11 +378,27 @@ func computeSummary(projectID string, counts []finding.StatusSeverityCount) Summ
 	return summary
 }
 
-// weightsResponse is what a project's priority weights resolve to, whether
-// they are the project's own, and the defaults to compare with.
-func weightsResponse(raw []byte) fiber.Map {
-	return fiber.Map{"weights": domain.WeightsFromJSON(raw), "custom": len(raw) > 0 && string(raw) != "null",
-		"defaults": domain.DefaultWeights}
+// weightsResponse describes a project's priority weights: what its
+// priorities are computed with, its own override (the fields it sets), what
+// a field it leaves out inherits (the instance weights) and the shipped
+// defaults.
+func weightsResponse(instance, own []byte) fiber.Map {
+	return fiber.Map{
+		"weights":  domain.WeightsFromJSON(domain.MergeWeightsJSON(instance, own)),
+		"custom":   len(own) > 0 && string(own) != "null",
+		"override": overrideFields(own),
+		"defaults": domain.WeightsFromJSON(instance),
+		"shipped":  domain.DefaultWeights,
+	}
+}
+
+// overrideFields is a stored override as a JSON object ({} when none).
+func overrideFields(raw []byte) map[string]any {
+	out := map[string]any{}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &out)
+	}
+	return out
 }
 
 // GetPriorityWeights handles GET /projects/{id}/priority-weights.
@@ -389,52 +407,61 @@ func (h *Handler) GetPriorityWeights(c *fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	raw, err := h.repo.PriorityWeights(c.UserContext(), id)
+	ctx := c.UserContext()
+	raw, err := h.repo.PriorityWeights(ctx, id)
 	if errors.Is(err, ErrNotFound) {
 		return fiber.NewError(fiber.StatusNotFound, "project not found")
 	}
 	if err != nil {
 		return err
 	}
-	return c.JSON(weightsResponse(raw))
+	instance, err := h.repo.InstanceWeights(ctx)
+	if err != nil {
+		return err
+	}
+	return c.JSON(weightsResponse(instance, raw))
 }
 
 // SetPriorityWeights handles PUT /projects/{id}/priority-weights (owner): the
-// factors to override (fields left out keep their default). It recomputes the
-// project's priorities and regroups its findings, since priority elects a
-// dedup group's primary.
+// factors to override; fields left out inherit the instance weights (and,
+// where those set nothing, the shipped defaults). Only the fields given are
+// stored, so a later change of the instance weights still reaches the rest.
+// It recomputes the project's priorities and regroups its findings, since
+// priority elects a dedup group's primary.
 func (h *Handler) SetPriorityWeights(c *fiber.Ctx) error {
 	id, err := httpx.ID(c, "projectID")
 	if err != nil {
 		return err
 	}
-	w := domain.DefaultWeights
-	dec := json.NewDecoder(bytes.NewReader(c.Body()))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&w); err != nil {
-		return fiber.NewError(fiber.StatusBadRequest, "invalid priority weights: "+err.Error())
+	instance, err := h.repo.InstanceWeights(c.UserContext())
+	if err != nil {
+		return err
+	}
+	raw, w, err := domain.ParseWeightsOverride(c.Body(), domain.WeightsFromJSON(instance))
+	if err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, err.Error())
 	}
 	if err := w.Validate(); err != nil {
 		return fiber.NewError(fiber.StatusBadRequest, err.Error())
 	}
-	raw, err := json.Marshal(w)
-	if err != nil {
-		return err
-	}
-	return h.storeWeights(c, id, raw)
+	return h.storeWeights(c, id, instance, raw)
 }
 
 // ResetPriorityWeights handles DELETE /projects/{id}/priority-weights: back
-// to the defaults.
+// to the instance weights.
 func (h *Handler) ResetPriorityWeights(c *fiber.Ctx) error {
 	id, err := httpx.ID(c, "projectID")
 	if err != nil {
 		return err
 	}
-	return h.storeWeights(c, id, nil)
+	instance, err := h.repo.InstanceWeights(c.UserContext())
+	if err != nil {
+		return err
+	}
+	return h.storeWeights(c, id, instance, nil)
 }
 
-func (h *Handler) storeWeights(c *fiber.Ctx, id string, raw []byte) error {
+func (h *Handler) storeWeights(c *fiber.Ctx, id string, instance, raw []byte) error {
 	ctx := c.UserContext()
 	before, err := h.repo.PriorityWeights(ctx, id)
 	if errors.Is(err, ErrNotFound) {
@@ -446,18 +473,114 @@ func (h *Handler) storeWeights(c *fiber.Ctx, id string, raw []byte) error {
 	if err := h.repo.SetPriorityWeights(ctx, id, raw); err != nil {
 		return err
 	}
-	audit.SetChanges(c, weightsResponse(before)["weights"], weightsResponse(raw)["weights"])
-	moved, n, err := h.findings.Reprioritize(ctx, finding.PriorityScope{ProjectID: id})
+	audit.SetChanges(c, overrideFields(before), overrideFields(raw))
+	n, err := h.reprioritize(ctx, id)
 	if err != nil {
 		return err
 	}
+	out := weightsResponse(instance, raw)
+	out["reprioritized"] = n
+	return c.JSON(out)
+}
+
+// reprioritize recomputes one project's priorities after its weights
+// changed and regroups it when any moved (priority elects dedup primaries).
+func (h *Handler) reprioritize(ctx context.Context, projectID string) (int, error) {
+	moved, n, err := h.findings.Reprioritize(ctx, finding.PriorityScope{ProjectID: projectID})
+	if err != nil {
+		return 0, err
+	}
 	if len(moved) > 0 {
-		if _, err := h.findings.Deduplicate(ctx, id); err != nil {
-			return fmt.Errorf("regroup after new priority weights: %w", err)
+		if _, err := h.findings.Deduplicate(ctx, projectID); err != nil {
+			return n, fmt.Errorf("regroup after new priority weights: %w", err)
 		}
 	}
-	out := weightsResponse(raw)
-	out["reprioritized"] = n
+	return n, nil
+}
+
+// instanceWeightsResponse describes the instance weights: what a project
+// that overrides nothing is computed with, the fields the instance override
+// sets, and the shipped defaults.
+func instanceWeightsResponse(raw []byte) fiber.Map {
+	return fiber.Map{
+		"weights":  domain.WeightsFromJSON(raw),
+		"custom":   len(raw) > 0 && string(raw) != "null",
+		"override": overrideFields(raw),
+		"defaults": domain.DefaultWeights,
+		"shipped":  domain.DefaultWeights,
+	}
+}
+
+// GetInstanceWeights handles GET /priority-weights (admin).
+func (h *Handler) GetInstanceWeights(c *fiber.Ctx) error {
+	raw, err := h.repo.InstanceWeights(c.UserContext())
+	if err != nil {
+		return err
+	}
+	return c.JSON(instanceWeightsResponse(raw))
+}
+
+// SetInstanceWeights handles PUT /priority-weights (admin): the shipped
+// defaults to override for every project (fields left out keep the shipped
+// value). Refused when the result, or any project's override on top of it,
+// fails validation: a project must never end up computed with weights nobody
+// could have saved.
+func (h *Handler) SetInstanceWeights(c *fiber.Ctx) error {
+	raw, w, err := domain.ParseWeightsOverride(c.Body(), domain.DefaultWeights)
+	if err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, err.Error())
+	}
+	if err := w.Validate(); err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, err.Error())
+	}
+	return h.storeInstanceWeights(c, raw)
+}
+
+// ResetInstanceWeights handles DELETE /priority-weights: back to the
+// shipped defaults.
+func (h *Handler) ResetInstanceWeights(c *fiber.Ctx) error {
+	return h.storeInstanceWeights(c, nil)
+}
+
+func (h *Handler) storeInstanceWeights(c *fiber.Ctx, raw []byte) error {
+	ctx := c.UserContext()
+	overrides, err := h.repo.WeightOverrides(ctx)
+	if err != nil {
+		return err
+	}
+	for _, o := range overrides {
+		merged := domain.DefaultWeights
+		err := json.Unmarshal(domain.MergeWeightsJSON(raw, o.Raw), &merged)
+		if err == nil {
+			err = merged.Validate()
+		}
+		if err != nil {
+			return fiber.NewError(fiber.StatusBadRequest,
+				fmt.Sprintf("project %q overrides priority weights that would no longer be valid: %v", o.Name, err))
+		}
+	}
+	before, err := h.repo.InstanceWeights(ctx)
+	if err != nil {
+		return err
+	}
+	if err := h.repo.SetInstanceWeights(ctx, raw); err != nil {
+		return err
+	}
+	audit.SetChanges(c, overrideFields(before), overrideFields(raw))
+	ids, err := h.repo.IDsWithFindings(ctx)
+	if err != nil {
+		return err
+	}
+	total := 0
+	for _, id := range ids {
+		n, err := h.reprioritize(ctx, id)
+		if err != nil {
+			return err
+		}
+		total += n
+	}
+	out := instanceWeightsResponse(raw)
+	out["reprioritized"] = total
 	return c.JSON(out)
 }
 

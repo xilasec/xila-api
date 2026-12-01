@@ -103,6 +103,7 @@ func TestUploadFlagCombinations(t *testing.T) {
 		{[]string{"--project", "p1", "--sbom", "--scanner", "trivy"}, "--scanner is for scanner reports"},
 		{[]string{"--project", "p1", "--sbom", "--force"}, "--force is for scanner reports"},
 		{[]string{"--project", "p1", "--scanner", "trivy", "--strict"}, "--strict goes with --sbom"},
+		{[]string{"--project", "p1", "--sbom", "--asset", "registry.example.com/api"}, "--asset is for scanner reports"},
 		{[]string{"--project", "p1", "--sbom", "--branch", "b", "--release", "r"}, "not both"},
 	} {
 		var errw bytes.Buffer
@@ -110,5 +111,33 @@ func TestUploadFlagCombinations(t *testing.T) {
 		if code := run(args, &bytes.Buffer{}, &errw); code != 2 || !strings.Contains(errw.String(), tc.want) {
 			t.Errorf("%v: exit %d, stderr %q, want 2 and %q", tc.args, code, errw.String(), tc.want)
 		}
+	}
+}
+
+func TestDetectSourceRoot(t *testing.T) {
+	for _, env := range []string{"GITHUB_WORKSPACE", "CI_PROJECT_DIR", "BUILD_SOURCESDIRECTORY", "BITBUCKET_CLONE_DIR", "WORKSPACE"} {
+		t.Setenv(env, "")
+	}
+	t.Setenv("CI_PROJECT_DIR", "/builds/group/app/")
+	if got := detectSourceRoot(); got != "/builds/group/app" {
+		t.Errorf("GitLab workspace: got %q", got)
+	}
+	t.Setenv("CI_PROJECT_DIR", "")
+
+	// Outside CI: the enclosing git checkout, from any directory inside it.
+	repo, err := filepath.EvalSymlinks(t.TempDir()) // macOS: /var is /private/var
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(repo, "web", "src")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(sub)
+	if got, want := detectSourceRoot(), repo; got != want {
+		t.Errorf("git checkout: got %q, want %q", got, want)
 	}
 }

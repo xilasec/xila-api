@@ -284,16 +284,16 @@ func TestFingerprintStableAndDistinct(t *testing.T) {
 		Category: domain.CategorySCA, RuleID: "CVE-1", FilePath: "go.mod", Package: "pkgA",
 	}
 	// Same identity fields (even with a different installed version) -> same fp.
-	a := fingerprint("trivy", base)
+	a := fingerprint("trivy", nil, base)
 	bumped := base
 	bumped.PackageVersion = "9.9.9"
-	if a != fingerprint("trivy", bumped) {
+	if a != fingerprint("trivy", nil, bumped) {
 		t.Error("fingerprint should ignore installed version")
 	}
 	// Different package -> different fp.
 	other := base
 	other.Package = "pkgB"
-	if a == fingerprint("trivy", other) {
+	if a == fingerprint("trivy", nil, other) {
 		t.Error("different package should yield a different fingerprint")
 	}
 }

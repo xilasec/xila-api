@@ -101,8 +101,21 @@ func (Trivy) Parse(r io.Reader) ([]ParsedFinding, error) {
 	}
 	var out []ParsedFinding
 	for _, res := range report.Results {
+		// An OS-package result's Target embeds the image tag and the distro
+		// release ("registry/api:1.4 (alpine 3.18.0)"): keyed on it, every
+		// rebuild would close and recreate every finding of the image. Its
+		// findings are filed under the package type (alpine, debian…) instead,
+		// which a rebuild or a distro upgrade keeps; the Target stays in
+		// metadata.
+		location := res.Target
+		if res.Class == "os-pkgs" && res.Type != "" {
+			location = res.Type
+		}
 		for _, v := range res.Vulnerabilities {
 			md := map[string]any{"pkg_type": res.Type}
+			if location != res.Target {
+				md["target"] = res.Target
+			}
 			if image != "" {
 				md["image"] = image
 				md["pkg_class"] = res.Class
@@ -121,7 +134,7 @@ func (Trivy) Parse(r io.Reader) ([]ParsedFinding, error) {
 				Severity:       mapTrivySeverity(v.Severity),
 				CWE:            firstCWE(v.CweIDs),
 				CVE:            cveList(v.VulnerabilityID),
-				FilePath:       res.Target,
+				FilePath:       location,
 				Package:        v.PkgName,
 				PackageVersion: v.InstalledVersion,
 				FixedVersion:   v.FixedVersion,

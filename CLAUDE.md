@@ -111,6 +111,12 @@ Add a scanner: implement `scanner.Parser` (`Scanner()`,
 `internal/scanner/<tool>.go`, and register it in `scanner.NewRegistry(...)` in
 both `main.go` and `smoke_test.go`. Map only failing or relevant results. Put the
 rule id in `RuleID` (it becomes the finding `rule_id`, which feeds compliance).
+If the tool gives each match a stable id that doesn't embed the line number,
+put it in `MatchKey`: it replaces the line in the fingerprint, so code moving
+doesn't close and reopen the finding. For the same reason, never put a value
+that changes on every build into `FilePath` (an image tag, a scan timestamp):
+Trivy's OS-package Target is `api:1.4 (alpine 3.18.0)`, so its findings are
+filed under the package type instead.
 Add a unit test with a real sample report. Add a UI preset in
 `web/src/lib/scanners.js`. Use the shared helpers (`normalizeSeverity`,
 `cvesFrom`, `cweFrom`, `severityFromCVSS`, `decodeJSONLines`) instead of
@@ -195,7 +201,9 @@ CPE). A new outbound lookup keyed by component name must apply the same rule.
 Reachability (SBOM-derived): `domain.Reachability` + `domain.Priority`.
 The SBOM parsers recover the dependency graph (CycloneDX `dependencies` + `scope`,
 SPDX relationships) into `Component.Direct/Depth/Scope`. `correlation.Reacher`
-matches each package finding to the project's current inventory and writes
+matches each package finding to the project's current inventory (only its own
+image's SBOM when the finding's asset identifier names an SBOM artifact:
+`--asset` and `--artifact` the same) and writes
 `dep_direct`/`dep_depth`/`dep_scope` + the rescaled `priority`. Two invariants are
 tested. Unknown does not discount: with no SBOM graph, the finding keeps full priority.
 Reachability discounts but does not suppress: a KEV critical in a dev dep still outranks a
@@ -545,8 +553,13 @@ KEV, Maturity}, reach, exposure)`: every writer of `priority` (enrichment, `Reac
 `exploitintel.Repository.Apply`, `finding.Reprioritize`, and the upsert's initial
 severity weight) must pass the finding's current other signals (`Enrichable` /
 `ReachTarget` carry `ExploitMaturity` and `AssetExposure`, read through `asset_id`)
-and its project's weights (`projects.priority_weights` through
-`domain.WeightsFromJSON`; the zero `Weights` means the defaults). Otherwise one pass
+and its project's weights (the SQL function `project_priority_weights(project_id)`,
+which merges the instance override `priority_settings.weights` and the project's
+own `projects.priority_weights` key by key, through `domain.WeightsFromJSON`;
+the zero `Weights` means the shipped defaults). Never read
+`projects.priority_weights` alone for scoring: it holds only the fields the
+project overrides. `Weights.ExploitedFirst` lifts exploited findings into a band
+above all others inside `Priority`, so every writer gets it for free. Otherwise one pass
 silently undoes another's uplift, or a project's override. `domain.Priority` is the
 default-weights shorthand for code with no project. `exploit_maturity` is an enrichment-written read column
 (not in the upsert). A failed feed does not delete its rows (`Replace` runs only on
@@ -749,28 +762,34 @@ aggregates) so cross-tool copies aren't counted twice.
 
 **Cross-tool dedup correlation key**: `finding.Repository.deduplicate` (both
 `Deduplicate` and the scan-scoped `DeduplicateScan` call the same unexported
-function) computes `correlation_key` in one SQL `CASE`: CVE findings key on
-min CVE + package, or + location for a package-less CVE (network/DAST); a
-finding with no CVE (SAST, secrets, IaC) keys on category + file_path + line,
-plus CWE when it has one. A finding's key simply omits the CWE segment when it
-has none, so a CWE-bearing and a CWE-less report at the same line never share
-a key, while two CWE-less reports there still fall back to grouping by
-location alone. A finding with neither a CVE nor a file_path/line (most DAST
-without a CVE) gets no key; do not add fuzzy title matching. Election (step
-2 of `deduplicate`) elects the highest-priority row per `(version_id,
-correlation_key)` as primary and marks the rest `duplicate_of` it. For a
-CVE-keyed group that happens unconditionally (same scanner or not, unchanged from before
-this feature); for a location-keyed group (`correlation_key LIKE 'loc|%'`),
-only when every member of that group is a different scanner
-(`scanner_counts`: `count(*) = count(DISTINCT scanner)` per
-`(version_id, correlation_key)`, computed in a grouped CTE since Postgres has
+function) computes `correlation_key` with the SQL function
+`finding_correlation_key` (migration 000136), the single definition: change
+the formula there in a new migration (`CREATE OR REPLACE FUNCTION`, then
+backfill + re-elect as 000136 does), never inline in Go. CVE findings key on
+min CVE + package, or + location for a package-less CVE (network/DAST). The
+package part is `finding_package_key`: lowercased, and a Maven package is
+`group:artifact` from its purl, because tools disagree on the display name
+(osv-scanner/Trivy `group:artifact`, Grype/Syft just `artifact`). A
+dependency advisory without a CVE (GHSA-only, MAL-, PYSEC-…; category `sca`,
+not `policy`) keys on `adv|` + advisory id + package. Any other finding with
+no CVE (SAST, secrets, IaC) keys on category + file_path + line, plus CWE when
+it has one. A finding's key simply omits the CWE segment when it has none, so
+a CWE-bearing and a CWE-less report at the same line never share a key, while
+two CWE-less reports there still fall back to grouping by location alone. A
+finding with none of these (most DAST without a CVE) gets no key; do not add
+fuzzy title matching. Election (step 2 of `deduplicate`) elects the
+highest-priority row per `(version_id, asset_id, correlation_key)` as primary
+(the same CVE in two images of a project is two exposures) and marks
+the rest `duplicate_of` it. For a non-location group that happens
+unconditionally (same scanner or not); for a location-keyed group
+(`correlation_key LIKE 'loc|%'`), only when every member of that group is a
+different scanner (`scanner_counts`: `count(*) = count(DISTINCT scanner)` per
+`(version_id, asset_id, correlation_key)`, computed in a grouped CTE since Postgres has
 no `count(DISTINCT …)` window function). A location-keyed group with more than
 one report from the same scanner never collapses at all, not even the
 cross-scanner pairs inside it, so no member hides behind a report that isn't
-actually a duplicate of it. Migration 000089 backfilled this for data that
-predates the location key; keep its SQL in sync with this function if the
-formula changes again (see migration 000057/000056 for the CVE-location
-precedent).
+actually a duplicate of it. A migration that re-elects (000089, 000136) must
+mirror step 2, including skipping `duplicate_manual` rows.
 
 **Carry triage across branches**: a project's `triage_carry_enabled` /
 `triage_carry_branch_regex` (`internal/triagecarry`) copy a manual
@@ -899,6 +918,11 @@ and `internal/server/smoke_test.go` (missing smoke wiring causes a nil panic in 
   `TestDeduplicateScanMatchesFullRun` asserts the scoped run produces the same result as
   a full recompute. The full `Deduplicate`/`ApplyToProject` are the
   *backfill* path (a rule changed, so any group in the project may need re-electing).
+- A finding's asset is part of its identity: `fingerprint` appends the
+  asset id when there is one, so a finding never moves between assets and the
+  same package CVE in two images is two rows. Uploads name their asset by id
+  (`asset_id`) or by identifier (`asset` + `asset_type`, created on first use
+  through `asset.Repository.Resolve`; `xila upload --asset`).
 - Auto-close is scoped to the scan's target. `CloseMissing` only closes a
   finding whose `last_scan_id` scan had the same `asset_id` and `branch` as the
   closing scan (no last scan ⇒ the project-level target: no asset, no branch). A

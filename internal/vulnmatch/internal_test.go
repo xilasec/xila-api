@@ -61,3 +61,22 @@ func TestInternalComponentsStayPrivate(t *testing.T) {
 		t.Errorf("the private advisory on the internal component made no finding: %+v", app.calls)
 	}
 }
+
+// A component whose purl names no version (syft leaves a Maven property-based
+// version unresolved) is asked of no source: OSV would answer with every
+// advisory the package ever had, all reported as open.
+func TestPartitionKeysSkipsVersionlessPurls(t *testing.T) {
+	purls, internalPurls, cpes := partitionKeys([]sbom.SnapshotComponent{
+		{Purl: "pkg:maven/com.fasterxml.jackson.core/jackson-databind"},
+		{Purl: "pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.15.2"},
+		{Purl: "pkg:npm/%40babel/core"},
+		{Purl: "pkg:npm/@babel/core@7.22.0"},
+		{Purl: "pkg:golang/example.com/internal/lib", Internal: true},
+	})
+	if want := []string{"pkg:maven/com.fasterxml.jackson.core/jackson-databind@2.15.2", "pkg:npm/@babel/core@7.22.0"}; !slices.Equal(purls, want) {
+		t.Errorf("purls = %v, want %v", purls, want)
+	}
+	if len(internalPurls) != 0 || len(cpes) != 0 {
+		t.Errorf("internal = %v, cpes = %v, want none", internalPurls, cpes)
+	}
+}

@@ -124,3 +124,65 @@ func TestReachabilityRanksTheBacklog(t *testing.T) {
 		t.Errorf("re-apply wrote %d rows (err %v), want 0 — reachability must be idempotent", n, err)
 	}
 }
+
+// Two images in one project carry express differently: direct in "api",
+// dev-only in "web". A finding on each image takes its reachability from its
+// own image's SBOM (artifact = the asset's identifier), never the other's.
+func TestReachabilityMatchesTheFindingsOwnImage(t *testing.T) {
+	pool := pgtest.Pool(t)
+	ctx := context.Background()
+	findingRepo := finding.NewRepository(pool)
+	sbomRepo := sbom.NewRepository(pool)
+	projectRepo := project.NewRepository(pool)
+
+	var projectID, apiAsset, webAsset string
+	if err := pool.QueryRow(ctx, `
+		WITH o AS (INSERT INTO organizations (slug,name) VALUES ('o-img','o') RETURNING id),
+		     tm AS (INSERT INTO teams (org_id,slug,name) SELECT id,'t','t' FROM o RETURNING id)
+		INSERT INTO projects (team_id, slug, name) SELECT id,'p','p' FROM tm RETURNING id`).Scan(&projectID); err != nil {
+		t.Fatalf("seed project: %v", err)
+	}
+	for id, ident := range map[*string]string{&apiAsset: "registry/api", &webAsset: "registry/web"} {
+		if err := pool.QueryRow(ctx, `INSERT INTO assets (project_id, type, name, identifier) VALUES ($1, 'container_image', $2, $2) RETURNING id`,
+			projectID, ident).Scan(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reacher := correlation.NewReacher(findingRepo, findingRepo)
+	sbomSvc := sbom.NewService(sbomRepo, projectRepo, nil, reacher)
+	image := func(name, scope string) string {
+		return `{"bomFormat":"CycloneDX","specVersion":"1.5",
+		  "metadata":{"component":{"bom-ref":"app","name":"` + name + `"}},
+		  "components":[{"bom-ref":"e","name":"express","version":"4.18.2","purl":"pkg:npm/express@4.18.2"` + scope + `}],
+		  "dependencies":[{"ref":"app","dependsOn":["e"]}]}`
+	}
+	for artifact, doc := range map[string]string{"registry/api": image("api", ""), "registry/web": image("web", `,"scope":"excluded"`)} {
+		if _, err := sbomSvc.Ingest(ctx, sbom.IngestRequest{ProjectID: projectID, Artifact: artifact}, strings.NewReader(doc)); err != nil {
+			t.Fatalf("ingest %s: %v", artifact, err)
+		}
+	}
+	seed := func(asset string) finding.Finding {
+		f, err := findingRepo.Upsert(ctx, finding.Finding{
+			ProjectID: projectID, AssetID: &asset, Fingerprint: "fp-" + asset, Scanner: "trivy",
+			Category: domain.CategorySCA, RuleID: "CVE-2024-0001", Title: "RCE in express",
+			Severity: domain.SeverityCritical, CVE: []string{"CVE-2024-0001"},
+			PackageName: "express", PackageVersion: "4.18.2", Purl: "pkg:npm/express@4.18.2",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	api, web := seed(apiAsset), seed(webAsset)
+	if _, err := reacher.ApplyToProject(ctx, projectID); err != nil {
+		t.Fatal(err)
+	}
+	gotAPI, _ := findingRepo.Get(ctx, api.ID)
+	gotWeb, _ := findingRepo.Get(ctx, web.ID)
+	if gotAPI.DepScope == domain.DepScopeDev || gotAPI.Priority != 15 {
+		t.Errorf("api's finding = scope %q priority %v, want its own image's runtime dependency at 15", gotAPI.DepScope, gotAPI.Priority)
+	}
+	if gotWeb.DepScope != domain.DepScopeDev || gotWeb.Priority != 3.75 {
+		t.Errorf("web's finding = scope %q priority %v, want its own image's dev-only 3.75", gotWeb.DepScope, gotWeb.Priority)
+	}
+}

@@ -53,6 +53,7 @@ func TestSmokeInfraScanners(t *testing.T) {
 		{"aws-inspector2", "aws-inspector2_many_vul.json", 8, "CVE-2024-37021"},
 		{"aws-security-hub", "aws-security-hub_config_multiple_resources.json", 5, "aws-foundational-security-best-practices/v/1.0.0/EC2.2"},
 		{"aws-security-hub", "aws-security-hub_guardduty.json", 4, "TTPs/Defense Evasion/DefenseEvasion:EC2-UnusualDNSResolver"},
+		{"gcp-scc", "gcp-scc.json", 8, "OPEN_SSH_PORT"},
 		{"cloudsploit", "cloudsploit_many_vul.json", 4, "flowLogsEnabled"},
 		{"arachni", "arachni_xss.json", 1, "xss"},
 		{"steampipe", "steampipe_s3_benchmark.json", 2, "aws_compliance.control.s3_bucket_versioning_enabled"},

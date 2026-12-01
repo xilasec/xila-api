@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -251,7 +252,7 @@ func newTestAppOn(t *testing.T, pool *pgxpool.Pool, opts ...func(*config.Config)
 		scanner.NewHadolint(), scanner.NewKICS(), scanner.NewESLint(), scanner.NewYarnAudit(), scanner.NewNJSScan(),
 		scanner.NewSonarQube(), scanner.NewCheckmarx(), scanner.NewVeracode(), scanner.NewMend(),
 		scanner.NewNessus(), scanner.NewOpenVAS(), scanner.NewQualys(), scanner.NewAcunetix(), scanner.NewInvicti(), scanner.NewTestSSL(), scanner.NewCryptoLyzer(), scanner.NewDrHeader(),
-		scanner.NewBearer(), scanner.NewMobSF(), scanner.NewJFrogXray(), scanner.NewAWSInspector2(), scanner.NewAWSSecurityHub(),
+		scanner.NewBearer(), scanner.NewMobSF(), scanner.NewJFrogXray(), scanner.NewAWSInspector2(), scanner.NewAWSSecurityHub(), scanner.NewGCPSCC(),
 		scanner.NewNancy(), scanner.NewCloudSploit(), scanner.NewArachni(), scanner.NewSpotBugs(), scanner.NewFortify(), scanner.NewSteampipe(),
 	)
 	connectorRepo := connector.NewRepository(pool)
@@ -259,10 +260,13 @@ func newTestAppOn(t *testing.T, pool *pgxpool.Pool, opts ...func(*config.Config)
 	// upload path falls back to when ?scanner= names no built-in parser.
 	customParserRepo := customparser.NewRepository(pool)
 	customParserSvc := customparser.NewService(customParserRepo, parsers)
+	enrichSvc := enrichment.NewService(findingRepo, fakeExploit{},
+		[]enrichment.KEVCatalog{fakeExploit{}}, enrichment.NewKEVRepository(pool), notifySvc).WithCRA(craSvc).
+		WithEPSSCache(enrichment.NewEPSSRepository(pool))
 	ingestSvc := scan.NewService(scanRepo, findingRepo, projectRepo, parsers, notifySvc,
-		[]scan.Applier{correlation.NewReacher(findingRepo, findingRepo), exploitSvc, vexSvc, vulnPolicySvc, carrySvc, triageSvc, computedSvc, assetSvc,
+		[]scan.Applier{correlation.NewReacher(findingRepo, findingRepo), enrichSvc, exploitSvc, vexSvc, vulnPolicySvc, carrySvc, triageSvc, computedSvc, assetSvc,
 			connector.NewRemoteTriage(connectorRepo, findingRepo).WithApproval(cfg.RiskAcceptanceRequiresApproval),
-			enrichment.NewNVD(findingRepo, nil)}, scanRepo).WithFollowUps(remediationSvc).WithSkipUnchanged(true).WithHostAssets(assetRepo).
+			enrichment.NewNVD(findingRepo, nil)}, scanRepo).WithFollowUps(remediationSvc).WithSkipUnchanged(true).WithAssets(assetRepo).
 		WithCustomParsers(customParserSvc).WithGate(gateEval)
 	// Advisory sources without network: the local OSV mirror + private advisories.
 	osvMirrorRepo := vulnmatch.NewOSVRepository(pool)
@@ -386,15 +390,14 @@ func newTestAppOn(t *testing.T, pool *pgxpool.Pool, opts ...func(*config.Config)
 		// Throttling only when a test asks for it (cfg.AuthRateLimit): the other
 		// tests sign in many users from one address.
 		AuthLimiter: authLimiterFor(pool, cfg),
-		Enrichment: enrichment.NewHandler(enrichment.NewService(findingRepo, fakeExploit{},
-			[]enrichment.KEVCatalog{fakeExploit{}}, enrichment.NewKEVRepository(pool), notifySvc).WithCRA(craSvc)),
-		VulnMatch: vulnmatch.NewHandler(vulnSvc, vulnSources.Names(), osvMirrorRepo, nil),
-		Advisory:  vulnmatch.NewAdvisoryHandler(advisoryRepo, nil),
-		FeedRules: vulnmatch.NewFeedRuleHandler(feedRuleRepo, nil),
-		PSIRT:     psirt.NewHandler(psirtSvc, psirtRepo),
-		PkgMeta:   pkgmeta.NewHandler(pkgmetaRepo, pkgmetaSvc).WithPrivateRegistries(pkgmeta.NewPrivateRegistries(pool, trackerCipher, pkgmeta.RegistryConfig{})),
-		Component: component.NewHandler(componentSvc),
-		License:   license.NewHandler(licenseGroups),
+		Enrichment:  enrichment.NewHandler(enrichSvc),
+		VulnMatch:   vulnmatch.NewHandler(vulnSvc, vulnSources.Names(), osvMirrorRepo, nil),
+		Advisory:    vulnmatch.NewAdvisoryHandler(advisoryRepo, nil),
+		FeedRules:   vulnmatch.NewFeedRuleHandler(feedRuleRepo, nil),
+		PSIRT:       psirt.NewHandler(psirtSvc, psirtRepo),
+		PkgMeta:     pkgmeta.NewHandler(pkgmetaRepo, pkgmetaSvc).WithPrivateRegistries(pkgmeta.NewPrivateRegistries(pool, trackerCipher, pkgmeta.RegistryConfig{})),
+		Component:   component.NewHandler(componentSvc),
+		License:     license.NewHandler(licenseGroups),
 		LicenseOverride: license.NewOverrideHandler(licenseOverrideRepo,
 			license.NewReapplier(sbomRepo, loadLicenseOverrides)).WithPolicyReevaluation(policySvc),
 		Policy:     policy.NewHandler(policyRepo, policySvc, findingRepo),
@@ -834,6 +837,16 @@ func TestSmokeFullFlow(t *testing.T) {
 	}
 	if top["priority"] != float64(45) { // critical(15) × KEV(3)
 		t.Errorf("top priority = %v, want 45", top["priority"])
+	}
+	// Ingest stamps a new finding from what enrichment stored (the KEV
+	// catalog, cached EPSS): flagged on arrival, not at the next run.
+	_, freshScan := req(t, app, http.MethodPost, "/api/v1/projects/"+projectID+"/scans?scanner=trivy&branch=release%2F2", token, smokeTrivyReport)
+	freshID, _ := freshScan["id"].(string)
+	_, freshList := req(t, app, http.MethodGet, "/api/v1/findings?all_versions=true&kev=true&scan_id="+freshID, token, "")
+	if ff, _ := freshList["findings"].([]any); len(ff) != 1 {
+		t.Errorf("new branch scan: %d KEV findings at ingest, want the CVE-2020-1 one", len(ff))
+	} else if f, _ := ff[0].(map[string]any); math.Abs(f["epss"].(float64)-0.9) > 1e-6 || f["priority"] != float64(45) {
+		t.Errorf("new branch finding at ingest: epss %v priority %v, want 0.9 and 45", f["epss"], f["priority"])
 	}
 
 	// Assets: register a container image and attribute a scan's findings to it.

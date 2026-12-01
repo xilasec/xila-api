@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	neturl "net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -226,5 +228,87 @@ func TestUploadForceFlagSendsForceTrue(t *testing.T) {
 	}
 	if !strings.Contains(gotQuery, "force=true") {
 		t.Errorf("upload request query %q missing force=true", gotQuery)
+	}
+}
+
+// --asset names the image the scan is of; the server resolves it per project
+// (created on first use), so each image is its own auto-close scope.
+func TestUploadAssetFlagNamesTheImage(t *testing.T) {
+	var gotQuery string
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/projects/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/scans") {
+			gotQuery = r.URL.RawQuery
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"scan-1","status":"completed","version_id":"v1"}`))
+		}
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	tmp := filepath.Join(t.TempDir(), "trivy.json")
+	if err := os.WriteFile(tmp, []byte(`{"Results":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errw bytes.Buffer
+	code := run([]string{"upload", "--url", srv.URL, "--token", "t", "--project", "p1",
+		"--scanner", "trivy", "--asset", "registry.example.com/team/api", "--artifact", "api", tmp}, &out, &errw)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr: %s)", code, errw.String())
+	}
+	q, err := neturl.ParseQuery(gotQuery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q.Get("asset") != "registry.example.com/team/api" || q.Get("asset_type") != "container_image" {
+		t.Errorf("upload query %q: want asset=registry.example.com/team/api&asset_type=container_image", gotQuery)
+	}
+	if !strings.Contains(errw.String(), "--artifact only applies to --sbom") {
+		t.Errorf("stderr %q: want a warning that --artifact is ignored on a scan", errw.String())
+	}
+}
+
+// A large report is sent gzipped (the server decompresses it under its own
+// limit); a small one as it is.
+func TestUploadGzipsLargeReports(t *testing.T) {
+	var gotEnc string
+	var gotBody []byte
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/projects/", func(w http.ResponseWriter, r *http.Request) {
+		gotEnc = r.Header.Get("Content-Encoding")
+		gotBody, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"scan-1","status":"completed","version_id":"v1"}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	report := `{"Results":[` + strings.Repeat(`{"Target":"x","Vulnerabilities":[]},`, 5000) + `{}]}`
+	tmp := filepath.Join(t.TempDir(), "trivy.json")
+	if err := os.WriteFile(tmp, []byte(report), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errw bytes.Buffer
+	if code := run([]string{"upload", "--url", srv.URL, "--token", "t", "--project", "p1", "--scanner", "trivy", tmp}, &out, &errw); code != 0 {
+		t.Fatalf("exit = %d (stderr: %s)", code, errw.String())
+	}
+	if gotEnc != "gzip" || len(gotBody) >= len(report)/10 {
+		t.Fatalf("encoding %q, %d bytes sent for a %d-byte report; want it gzipped", gotEnc, len(gotBody), len(report))
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(gotBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain, _ := io.ReadAll(zr); string(plain) != report {
+		t.Error("the gzipped body is not the report")
+	}
+
+	small := filepath.Join(t.TempDir(), "small.json")
+	if err := os.WriteFile(small, []byte(`{"Results":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run([]string{"upload", "--url", srv.URL, "--token", "t", "--project", "p1", "--scanner", "trivy", small}, &out, &errw)
+	if gotEnc != "" || string(gotBody) != `{"Results":[]}` {
+		t.Errorf("small report sent with encoding %q: %q", gotEnc, gotBody)
 	}
 }

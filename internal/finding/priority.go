@@ -51,7 +51,7 @@ func (r *Repository) Reprioritize(ctx context.Context, s PriorityScope) ([]strin
 	}
 	rows, err := r.db.Query(ctx, `
 		SELECT id, severity, epss, kev, malicious, COALESCE(exploit_maturity, ''), dep_direct, dep_scope, `+assetExposureSQL+`,
-			(SELECT priority_weights FROM projects pw WHERE pw.id = findings.project_id)
+			project_priority_weights(findings.project_id)
 		FROM findings
 		WHERE ($1::uuid IS NULL OR last_scan_id = $1) AND ($2::uuid IS NULL OR asset_id = $2)
 		  AND ($3::uuid[] IS NULL OR id = ANY($3)) AND ($4::uuid IS NULL OR project_id = $4)`, scan, asset, s.FindingIDs, project)

@@ -70,6 +70,7 @@ export const SCAN_PRESETS = [
 	{ id: 'drheader', label: 'drHEADer (JSON)', scanner: 'drheader', format: '', hint: 'drheader scan single https://target --output json > out.json' },
 	{ id: 'aws-inspector2', label: 'AWS Inspector2 (JSON)', scanner: 'aws-inspector2', format: '', hint: 'aws inspector2 list-findings > out.json' },
 	{ id: 'aws-security-hub', label: 'AWS Security Hub (ASFF)', scanner: 'aws-security-hub', format: '', hint: 'aws securityhub get-findings > out.json' },
+	{ id: 'gcp-scc', label: 'Google Security Command Center', scanner: 'gcp-scc', format: '', hint: "gcloud scc findings list organizations/ORG_ID --filter='state=\"ACTIVE\"' --format=json > out.json" },
 	{ id: 'nancy', label: 'Nancy (Go SCA)', scanner: 'nancy', format: '', hint: 'nancy sleuth --output=json < go.list > out.json' },
 	{ id: 'cloudsploit', label: 'CloudSploit (Cloud/CSPM)', scanner: 'cloudsploit', format: '', hint: 'cloudsploit-scan --json > out.json' },
 	{ id: 'arachni', label: 'Arachni (DAST)', scanner: 'arachni', format: '', hint: 'arachni_reporter --reporter json scan.afr' },

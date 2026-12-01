@@ -35,6 +35,13 @@ type ParsedFinding struct {
 	URL            string          `json:"url"`
 	CVSS           *float64        `json:"cvss"`
 	Metadata       map[string]any  `json:"metadata,omitempty"`
+	// MatchKey is the tool's own stable identity for the match, when it
+	// gives one (Semgrep/Opengrep extra.fingerprint, SARIF
+	// partialFingerprints). It replaces Line in the finding's fingerprint:
+	// a line number moves whenever code is added above the finding, which
+	// would close it and open a "new" one, losing its triage. Line is still
+	// recorded (and updated) for display.
+	MatchKey string `json:"match_key,omitempty"`
 }
 
 // Parser converts one tool's raw output into normalized findings.

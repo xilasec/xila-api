@@ -89,3 +89,100 @@ func TestProjectPriorityWeights(t *testing.T) {
 		t.Errorf("reset = %d %v, priorities %v", resp.StatusCode, body, prios(web))
 	}
 }
+
+// Instance priority weights: an admin overrides the shipped defaults for
+// every project; a project's own override refines them field by field (and
+// keeps only the fields it sets, so a later instance change still reaches
+// the rest). "Exploited first" is one of those fields. A change that would
+// make some project's override invalid is refused, naming the project.
+func TestInstancePriorityWeights(t *testing.T) {
+	pool := pgtest.Pool(t)
+	app := newTestAppOn(t, pool)
+	admin := rbacUser(t, app, "admin@xila.io") // the first user: instance owner
+	member := rbacUser(t, app, "member@xila.io")
+	_, o := req(t, app, http.MethodPost, "/api/v1/orgs", admin, `{"slug":"acme","name":"Acme"}`)
+	_, tm := req(t, app, http.MethodPost, "/api/v1/orgs/"+o["id"].(string)+"/teams", admin, `{"slug":"core","name":"Core"}`)
+	project := func(slug string) string {
+		_, p := req(t, app, http.MethodPost, "/api/v1/teams/"+tm["id"].(string)+"/projects", admin, `{"slug":"`+slug+`","name":"`+slug+`"}`)
+		pid := p["id"].(string)
+		if resp, _ := req(t, app, http.MethodPost, "/api/v1/projects/"+pid+"/scans?scanner=trivy", admin, smokeTrivyReport); resp.StatusCode != http.StatusCreated {
+			t.Fatalf("scan = %d", resp.StatusCode)
+		}
+		return pid
+	}
+	web, api := project("web"), project("api")
+	prio := func(pid, sev string) float64 {
+		t.Helper()
+		_, list := req(t, app, http.MethodGet, "/api/v1/projects/"+pid+"/findings", admin, "")
+		for _, f := range list["findings"].([]any) {
+			if m := f.(map[string]any); m["severity"] == sev {
+				return m["priority"].(float64)
+			}
+		}
+		t.Fatalf("no %s finding in %s", sev, pid)
+		return 0
+	}
+
+	if resp, _ := req(t, app, http.MethodGet, "/api/v1/priority-weights", member, ""); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("non-admin reading instance weights = %d, want 403", resp.StatusCode)
+	}
+	if resp, _ := req(t, app, http.MethodPut, "/api/v1/priority-weights", admin, `{"high": 30}`); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("high above critical = %d, want 400", resp.StatusCode)
+	}
+
+	// The instance raises critical for everyone; web refines high on top.
+	resp, body := req(t, app, http.MethodPut, "/api/v1/priority-weights", admin, `{"critical": 20}`)
+	if resp.StatusCode != http.StatusOK || body["custom"] != true {
+		t.Fatalf("set instance weights = %d %v", resp.StatusCode, body)
+	}
+	if prio(web, "critical") != 20 || prio(api, "critical") != 20 {
+		t.Errorf("critical after instance critical: 20 = %v / %v, want 20", prio(web, "critical"), prio(api, "critical"))
+	}
+	resp, body = req(t, app, http.MethodPut, "/api/v1/projects/"+web+"/priority-weights", admin, `{"high": 9}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("project override = %d %v", resp.StatusCode, body)
+	}
+	if ov, _ := body["override"].(map[string]any); len(ov) != 1 || ov["high"] != float64(9) {
+		t.Errorf("stored override = %v, want just high: 9", body["override"])
+	}
+	if d, _ := body["defaults"].(map[string]any); d["critical"] != float64(20) {
+		t.Errorf("inherited defaults = %v, want the instance's critical 20", body["defaults"])
+	}
+	if prio(web, "critical") != 20 || prio(web, "high") != 9 {
+		t.Errorf("web: critical %v high %v, want 20 (instance) and 9 (own)", prio(web, "critical"), prio(web, "high"))
+	}
+
+	// The instance can't move critical below web's high.
+	resp, body = req(t, app, http.MethodPut, "/api/v1/priority-weights", admin, `{"critical": 8.5}`)
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(body["error"].(string), "web") {
+		t.Errorf("instance change breaking web's override = %d %v, want 400 naming web", resp.StatusCode, body)
+	}
+
+	// Exploited first: after enrichment flags CVE-2020-1 as KEV, the KEV
+	// critical is lifted by critical × (1 + epss slope) × internet = 20×3×1.25.
+	req(t, app, http.MethodPost, "/api/v1/enrich", admin, "")
+	kevCritical := prio(api, "critical") // 20 × KEV 3
+	if kevCritical != 60 {
+		t.Fatalf("KEV critical = %v, want 60", kevCritical)
+	}
+	resp, body = req(t, app, http.MethodPut, "/api/v1/priority-weights", admin, `{"critical": 20, "exploited_first": true}`)
+	if resp.StatusCode != http.StatusOK || body["weights"].(map[string]any)["exploited_first"] != true {
+		t.Fatalf("exploited first = %d %v", resp.StatusCode, body)
+	}
+	if got := prio(api, "critical"); got != 60+75 {
+		t.Errorf("KEV critical with exploited first = %v, want 135", got)
+	}
+	if got := prio(api, "high"); got != 7 {
+		t.Errorf("the non-exploited high = %v, want 7 (unchanged)", got)
+	}
+	// A project can opt out of the instance's choice.
+	req(t, app, http.MethodPut, "/api/v1/projects/"+api+"/priority-weights", admin, `{"exploited_first": false}`)
+	if got := prio(api, "critical"); got != 60 {
+		t.Errorf("KEV critical in a project that opted out = %v, want 60", got)
+	}
+
+	resp, body = req(t, app, http.MethodDelete, "/api/v1/priority-weights", admin, "")
+	if resp.StatusCode != http.StatusOK || body["custom"] != false || prio(web, "critical") != 45 {
+		t.Errorf("instance reset = %d %v, web critical %v; want the shipped 15 × KEV 3", resp.StatusCode, body, prio(web, "critical"))
+	}
+}

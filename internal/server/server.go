@@ -228,6 +228,9 @@ func New(cfg config.Config, h Handlers) *Server {
 	// Order matters: request id -> panic recovery -> CORS -> tracing -> logging.
 	app.Use(requestid.New())
 	app.Use(fiberrecover.New())
+	// Before anything reads a body: Fiber would otherwise inflate a compressed
+	// one on demand, without a limit.
+	app.Use(decodeBody(orInt(cfg.HTTP.DecompressedBodyLimit, 256*1024*1024)))
 	// CORS: skip entirely when same-origin only (empty allow-list); the embedded
 	// SPA needs no cross-origin headers.
 	if origins := cfg.Security.AllowedOrigins; len(origins) > 0 {
