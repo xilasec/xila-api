@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
@@ -49,7 +50,7 @@ type caiPage struct {
 
 var caiTypes = []string{"k8s.io/Pod", "k8s.io/Service", "networking.k8s.io/Ingress"}
 
-func (g *gkeWorkloads) page(ctx context.Context, auth string, size int, token string) (caiPage, error) {
+func (g *gkeWorkloads) page(ctx context.Context, auth map[string]string, size int, token string) (caiPage, error) {
 	q := url.Values{}
 	for _, t := range caiTypes {
 		q.Add("assetTypes", t)
@@ -60,7 +61,7 @@ func (g *gkeWorkloads) page(ctx context.Context, auth string, size int, token st
 		q.Set("pageToken", token)
 	}
 	var p caiPage
-	if _, err := getJSON(ctx, g.hc, g.base+"/v1/"+g.parent+"/assets?"+q.Encode(), "Authorization", auth, &p); err != nil {
+	if _, err := httpJSON(ctx, g.hc, http.MethodGet, g.base+"/v1/"+g.parent+"/assets?"+q.Encode(), auth, nil, &p); err != nil {
 		return caiPage{}, err
 	}
 	return p, nil
@@ -68,7 +69,7 @@ func (g *gkeWorkloads) page(ctx context.Context, auth string, size int, token st
 
 // Check lists one asset and returns the parent it reads.
 func (g *gkeWorkloads) Check(ctx context.Context) (string, error) {
-	auth, err := g.bearer(ctx)
+	auth, err := g.headers(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -81,7 +82,7 @@ func (g *gkeWorkloads) Check(ctx context.Context) (string, error) {
 // FetchInventory reads every pod, service and ingress under the parent and
 // returns the workloads they make up.
 func (g *gkeWorkloads) FetchInventory(ctx context.Context) ([]deploy.Workload, error) {
-	auth, err := g.bearer(ctx)
+	auth, err := g.headers(ctx)
 	if err != nil {
 		return nil, err
 	}

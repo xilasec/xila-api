@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
@@ -74,37 +76,63 @@ func parseGCPCredentials(token string) error {
 	return nil
 }
 
-// credentials returns the token source: the key's, else the server's own.
-// The key's token exchange goes through the connector's (netguard) client.
-func (g googleAuth) credentials(ctx context.Context) (oauth2.TokenSource, error) {
+// credentials returns the token source, the key's, else the server's own,
+// and the project API calls are billed to ("" = the credentials' own). The
+// key's token exchange goes through the connector's (netguard) client.
+func (g googleAuth) credentials(ctx context.Context) (oauth2.TokenSource, string, error) {
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, g.hc)
 	if g.keyJSON == "" {
 		creds, err := google.FindDefaultCredentials(ctx, sccScope)
 		if err != nil {
-			return nil, remoteErr("no Google Cloud credentials on the server (configure workload identity, or store a service account key)")
+			return nil, "", remoteErr("no Google Cloud credentials on the server (configure workload identity, or store a service account key)")
 		}
-		return creds.TokenSource, nil
+		return creds.TokenSource, quotaProject(creds.JSON), nil
 	}
 	cfg, err := google.JWTConfigFromJSON([]byte(g.keyJSON), sccScope)
 	if err != nil {
-		return nil, invalid("the service account key can't be read")
+		return nil, "", invalid("the service account key can't be read")
 	}
-	return cfg.TokenSource(ctx), nil
+	return cfg.TokenSource(ctx), "", nil
 }
 
-func (g googleAuth) bearer(ctx context.Context) (string, error) {
-	ts, err := g.credentials(ctx)
+// quotaProject is the project the server's own credentials bill API calls
+// to: GOOGLE_CLOUD_QUOTA_PROJECT, else the credentials file's
+// quota_project_id. A person's credentials (gcloud auth application-default
+// login) have no project of their own, and Security Command Center and Cloud
+// Asset Inventory refuse their calls without one; workload identity and
+// service accounts need none.
+func quotaProject(credsJSON []byte) string {
+	if p := strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_QUOTA_PROJECT")); p != "" {
+		return p
+	}
+	var f struct {
+		QuotaProject string `json:"quota_project_id"`
+	}
+	if len(credsJSON) > 0 && json.Unmarshal(credsJSON, &f) == nil {
+		return f.QuotaProject
+	}
+	return ""
+}
+
+// headers authenticates a call: the bearer token, and the quota project
+// when the credentials name one.
+func (g googleAuth) headers(ctx context.Context) (map[string]string, error) {
+	ts, quota, err := g.credentials(ctx)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	tok, err := ts.Token()
 	if err != nil {
 		if rerr, ok := errors.AsType[*oauth2.RetrieveError](err); ok {
-			return "", RemoteError{msg: "Google rejected the credentials", detail: rerr.Error()}
+			return nil, RemoteError{msg: "Google rejected the credentials", detail: rerr.Error()}
 		}
-		return "", RemoteError{msg: "Google Cloud token request failed", detail: err.Error()}
+		return nil, RemoteError{msg: "Google Cloud token request failed", detail: err.Error()}
 	}
-	return "Bearer " + tok.AccessToken, nil
+	h := map[string]string{"Authorization": "Bearer " + tok.AccessToken}
+	if quota != "" {
+		h["X-Goog-User-Project"] = quota
+	}
+	return h, nil
 }
 
 type sccPage struct {
@@ -112,7 +140,7 @@ type sccPage struct {
 	Next    string            `json:"nextPageToken"`
 }
 
-func (g *gcpSCC) page(ctx context.Context, auth string, size int, token string) (sccPage, error) {
+func (g *gcpSCC) page(ctx context.Context, auth map[string]string, size int, token string) (sccPage, error) {
 	q := url.Values{}
 	q.Set("filter", `state="ACTIVE"`)
 	q.Set("pageSize", strconv.Itoa(size))
@@ -121,7 +149,7 @@ func (g *gcpSCC) page(ctx context.Context, auth string, size int, token string) 
 	}
 	u := g.base + "/v2/" + g.parent + "/sources/-/locations/global/findings?" + q.Encode()
 	var p sccPage
-	if _, err := getJSON(ctx, g.hc, u, "Authorization", auth, &p); err != nil {
+	if _, err := httpJSON(ctx, g.hc, http.MethodGet, u, auth, nil, &p); err != nil {
 		return sccPage{}, err
 	}
 	return p, nil
@@ -129,7 +157,7 @@ func (g *gcpSCC) page(ctx context.Context, auth string, size int, token string) 
 
 // Check lists one finding and returns the parent it reads.
 func (g *gcpSCC) Check(ctx context.Context) (string, error) {
-	auth, err := g.bearer(ctx)
+	auth, err := g.headers(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -144,7 +172,7 @@ func (g *gcpSCC) Check(ctx context.Context) (string, error) {
 // return a partial export: applied, a partial export would close what it
 // didn't reach.
 func (g *gcpSCC) FetchReport(ctx context.Context) (string, []byte, error) {
-	auth, err := g.bearer(ctx)
+	auth, err := g.headers(ctx)
 	if err != nil {
 		return "", nil, err
 	}
