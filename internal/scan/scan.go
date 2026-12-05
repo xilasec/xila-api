@@ -69,6 +69,9 @@ type Scan struct {
 	// Ingest strips it from absolute file paths (see relativePath) so a
 	// finding's fingerprint doesn't depend on where the checkout lived.
 	SourceRoot string `json:"source_root"`
+	// RoutedFrom is the router project that filed this scan here: its share
+	// of an organization-wide cloud export (internal/cloudroute).
+	RoutedFrom *string `json:"routed_from"`
 }
 
 // Repository provides access to the scans table.
@@ -83,27 +86,27 @@ func NewRepository(db *pgxpool.Pool) *Repository {
 
 const scanColumns = `id, project_id, asset_id, scanner, category, status, commit_sha,
 	branch, summary, error, started_at, finished_at, created_at, version_id, engagement_id, archived_at, archived_by,
-	content_hash, unchanged_of, split_assets, source_root`
+	content_hash, unchanged_of, split_assets, source_root, routed_from`
 
 func scanScan(row pgx.Row) (Scan, error) {
 	var s Scan
 	err := row.Scan(&s.ID, &s.ProjectID, &s.AssetID, &s.Scanner, &s.Category, &s.Status, &s.CommitSHA,
 		&s.Branch, &s.Summary, &s.Error, &s.StartedAt, &s.FinishedAt, &s.CreatedAt, &s.VersionID, &s.EngagementID, &s.ArchivedAt, &s.ArchivedBy,
-		&s.ContentHash, &s.UnchangedOf, &s.SplitAssets, &s.SourceRoot)
+		&s.ContentHash, &s.UnchangedOf, &s.SplitAssets, &s.SourceRoot, &s.RoutedFrom)
 	return s, err
 }
 
 // Create records a new scan in the "processing" state with started_at set.
 func (r *Repository) Create(ctx context.Context, s Scan) (Scan, error) {
 	const q = `
-		INSERT INTO scans (project_id, asset_id, scanner, category, status, commit_sha, branch, started_at, version_id, engagement_id, split_assets, source_root)
-		VALUES ($1, $2, $3, $4, 'processing', $5, $6, now(), COALESCE($7::uuid, project_version($1, $6, $8)), $9, $10, $11)
+		INSERT INTO scans (project_id, asset_id, scanner, category, status, commit_sha, branch, started_at, version_id, engagement_id, split_assets, source_root, routed_from)
+		VALUES ($1, $2, $3, $4, 'processing', $5, $6, now(), COALESCE($7::uuid, project_version($1, $6, $8)), $9, $10, $11, $12)
 		RETURNING ` + scanColumns
 	var version *string
 	if s.VersionID != "" {
 		version = &s.VersionID
 	}
-	out, err := scanScan(r.db.QueryRow(ctx, q, s.ProjectID, s.AssetID, s.Scanner, s.Category, s.CommitSHA, s.Branch, version, s.Kind, s.EngagementID, s.SplitAssets, s.SourceRoot))
+	out, err := scanScan(r.db.QueryRow(ctx, q, s.ProjectID, s.AssetID, s.Scanner, s.Category, s.CommitSHA, s.Branch, version, s.Kind, s.EngagementID, s.SplitAssets, s.SourceRoot, s.RoutedFrom))
 	// The FK is (engagement_id, project_id): another project's engagement fails it.
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.ConstraintName == "scans_engagement_fk" {
 		return Scan{}, ErrUnknownEngagement

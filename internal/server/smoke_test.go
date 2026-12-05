@@ -28,6 +28,7 @@ import (
 	"github.com/xilasec/xila-api/internal/audit"
 	"github.com/xilasec/xila-api/internal/auth"
 	"github.com/xilasec/xila-api/internal/badge"
+	"github.com/xilasec/xila-api/internal/cloudroute"
 	"github.com/xilasec/xila-api/internal/compliance"
 	"github.com/xilasec/xila-api/internal/component"
 	"github.com/xilasec/xila-api/internal/computed"
@@ -266,7 +267,7 @@ func newTestAppOn(t *testing.T, pool *pgxpool.Pool, opts ...func(*config.Config)
 	ingestSvc := scan.NewService(scanRepo, findingRepo, projectRepo, parsers, notifySvc,
 		[]scan.Applier{correlation.NewReacher(findingRepo, findingRepo), enrichSvc, exploitSvc, vexSvc, vulnPolicySvc, carrySvc, triageSvc, computedSvc, assetSvc,
 			connector.NewRemoteTriage(connectorRepo, findingRepo).WithApproval(cfg.RiskAcceptanceRequiresApproval),
-			enrichment.NewNVD(findingRepo, nil)}, scanRepo).WithFollowUps(remediationSvc).WithSkipUnchanged(true).WithAssets(assetRepo).
+			enrichment.NewNVD(findingRepo, nil)}, scanRepo).WithFollowUps(remediationSvc).WithSkipUnchanged(true).WithAssets(assetRepo).WithRouting(cloudroute.NewRepository(pool)).
 		WithCustomParsers(customParserSvc).WithGate(gateEval)
 	// Advisory sources without network: the local OSV mirror + private advisories.
 	osvMirrorRepo := vulnmatch.NewOSVRepository(pool)
@@ -389,15 +390,16 @@ func newTestAppOn(t *testing.T, pool *pgxpool.Pool, opts ...func(*config.Config)
 		IdleSessions: sessionStore,
 		// Throttling only when a test asks for it (cfg.AuthRateLimit): the other
 		// tests sign in many users from one address.
-		AuthLimiter: authLimiterFor(pool, cfg),
-		Enrichment:  enrichment.NewHandler(enrichSvc),
-		VulnMatch:   vulnmatch.NewHandler(vulnSvc, vulnSources.Names(), osvMirrorRepo, nil),
-		Advisory:    vulnmatch.NewAdvisoryHandler(advisoryRepo, nil),
-		FeedRules:   vulnmatch.NewFeedRuleHandler(feedRuleRepo, nil),
-		PSIRT:       psirt.NewHandler(psirtSvc, psirtRepo),
-		PkgMeta:     pkgmeta.NewHandler(pkgmetaRepo, pkgmetaSvc).WithPrivateRegistries(pkgmeta.NewPrivateRegistries(pool, trackerCipher, pkgmeta.RegistryConfig{})),
-		Component:   component.NewHandler(componentSvc),
-		License:     license.NewHandler(licenseGroups),
+		AuthLimiter:  authLimiterFor(pool, cfg),
+		Enrichment:   enrichment.NewHandler(enrichSvc),
+		VulnMatch:    vulnmatch.NewHandler(vulnSvc, vulnSources.Names(), osvMirrorRepo, nil),
+		Advisory:     vulnmatch.NewAdvisoryHandler(advisoryRepo, nil),
+		FeedRules:    vulnmatch.NewFeedRuleHandler(feedRuleRepo, nil),
+		PSIRT:        psirt.NewHandler(psirtSvc, psirtRepo),
+		PkgMeta:      pkgmeta.NewHandler(pkgmetaRepo, pkgmetaSvc).WithPrivateRegistries(pkgmeta.NewPrivateRegistries(pool, trackerCipher, pkgmeta.RegistryConfig{})),
+		Component:    component.NewHandler(componentSvc),
+		CloudRouting: cloudroute.NewHandler(cloudroute.NewRepository(pool)),
+		License:      license.NewHandler(licenseGroups),
 		LicenseOverride: license.NewOverrideHandler(licenseOverrideRepo,
 			license.NewReapplier(sbomRepo, loadLicenseOverrides)).WithPolicyReevaluation(policySvc),
 		Policy:     policy.NewHandler(policyRepo, policySvc, findingRepo),

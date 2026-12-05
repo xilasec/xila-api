@@ -824,6 +824,24 @@ func (e ChannelType) Valid() bool {
 	}
 }
 
+// Defines values for CloudRouteKind.
+const (
+	CloudRouteKindGcpFolder  CloudRouteKind = "gcp_folder"
+	CloudRouteKindGcpProject CloudRouteKind = "gcp_project"
+)
+
+// Valid indicates whether the value is a known member of the CloudRouteKind enum.
+func (e CloudRouteKind) Valid() bool {
+	switch e {
+	case CloudRouteKindGcpFolder:
+		return true
+	case CloudRouteKindGcpProject:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CompliancePostureControlsStatus.
 const (
 	CompliancePostureControlsStatusFailing CompliancePostureControlsStatus = "failing"
@@ -4670,6 +4688,24 @@ func (e ListProjectAssetsParamsSort) Valid() bool {
 	}
 }
 
+// Defines values for CreateCloudRouteJSONBodyKind.
+const (
+	CreateCloudRouteJSONBodyKindGcpFolder  CreateCloudRouteJSONBodyKind = "gcp_folder"
+	CreateCloudRouteJSONBodyKindGcpProject CreateCloudRouteJSONBodyKind = "gcp_project"
+)
+
+// Valid indicates whether the value is a known member of the CreateCloudRouteJSONBodyKind enum.
+func (e CreateCloudRouteJSONBodyKind) Valid() bool {
+	switch e {
+	case CreateCloudRouteJSONBodyKindGcpFolder:
+		return true
+	case CreateCloudRouteJSONBodyKindGcpProject:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ListProjectComponentsParamsIntegrity.
 const (
 	ListProjectComponentsParamsIntegrityMismatch ListProjectComponentsParamsIntegrity = "mismatch"
@@ -5911,6 +5947,26 @@ type ChannelSummary string
 // multipart (plain + HTML) mail via the configured SMTP server; `kafka`
 // produces the raw event JSON to a topic (`url`) over brokers from `kafka`.
 type ChannelType string
+
+// CloudRoute defines model for CloudRoute.
+type CloudRoute struct {
+	CreatedAt       *time.Time          `json:"created_at,omitempty"`
+	Id              *openapi_types.UUID `json:"id,omitempty"`
+	Kind            *CloudRouteKind     `json:"kind,omitempty"`
+	ProjectId       *openapi_types.UUID `json:"project_id,omitempty"`
+	RouterProjectId *openapi_types.UUID `json:"router_project_id,omitempty"`
+	Value           *string             `json:"value,omitempty"`
+}
+
+// CloudRouteKind defines model for CloudRoute.Kind.
+type CloudRouteKind string
+
+// CloudRouting defines model for CloudRouting.
+type CloudRouting struct {
+	// Enabled Whether the project routes its split scans' findings.
+	Enabled *bool         `json:"enabled,omitempty"`
+	Routes  *[]CloudRoute `json:"routes,omitempty"`
+}
 
 // Comment defines model for Comment.
 type Comment struct {
@@ -8862,6 +8918,9 @@ type Scan struct {
 	FinishedAt *time.Time          `json:"finished_at,omitempty"`
 	Id         *openapi_types.UUID `json:"id,omitempty"`
 	ProjectId  *openapi_types.UUID `json:"project_id,omitempty"`
+
+	// RoutedFrom The router project that filed this scan here, as its share of an organization-wide cloud export (see Cloud routing).
+	RoutedFrom *openapi_types.UUID `json:"routed_from,omitempty"`
 	Scanner    *string             `json:"scanner,omitempty"`
 
 	// SourceRoot The directory the scanner ran in; absolute file paths under it were stored relative to it.
@@ -11055,6 +11114,23 @@ type CreateProjectAssetJSONBody struct {
 	Type       AssetType `json:"type"`
 }
 
+// SetCloudRoutingJSONBody defines parameters for SetCloudRouting.
+type SetCloudRoutingJSONBody struct {
+	Enabled bool `json:"enabled"`
+}
+
+// CreateCloudRouteJSONBody defines parameters for CreateCloudRoute.
+type CreateCloudRouteJSONBody struct {
+	Kind      CreateCloudRouteJSONBodyKind `json:"kind"`
+	ProjectId openapi_types.UUID           `json:"project_id"`
+
+	// Value The Google Cloud project id, or the folder's display name (matched case-insensitively).
+	Value string `json:"value"`
+}
+
+// CreateCloudRouteJSONBodyKind defines parameters for CreateCloudRoute.
+type CreateCloudRouteJSONBodyKind string
+
 // PutProjectComplianceAttestationJSONBody defines parameters for PutProjectComplianceAttestation.
 type PutProjectComplianceAttestationJSONBody struct {
 	// EvidenceUrl An absolute http(s) link to the evidence.
@@ -12378,6 +12454,12 @@ type SetAssessmentApproversJSONRequestBody SetAssessmentApproversJSONBody
 
 // CreateProjectAssetJSONRequestBody defines body for CreateProjectAsset for application/json ContentType.
 type CreateProjectAssetJSONRequestBody CreateProjectAssetJSONBody
+
+// SetCloudRoutingJSONRequestBody defines body for SetCloudRouting for application/json ContentType.
+type SetCloudRoutingJSONRequestBody SetCloudRoutingJSONBody
+
+// CreateCloudRouteJSONRequestBody defines body for CreateCloudRoute for application/json ContentType.
+type CreateCloudRouteJSONRequestBody CreateCloudRouteJSONBody
 
 // PutProjectComplianceAttestationJSONRequestBody defines body for PutProjectComplianceAttestation for application/json ContentType.
 type PutProjectComplianceAttestationJSONRequestBody PutProjectComplianceAttestationJSONBody
@@ -15954,6 +16036,62 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /projects/{projectID}/children (the `GetProjectChildren` operationId).
 	GetProjectChildren(ctx context.Context, projectID ProjectID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetCloudRouting Whether the project routes its cloud findings, and its routes
+	//
+	// Instance admin. A router project's split scans (an organization-wide
+	// Security Command Center export) file each finding in the project that
+	// owns its resource: the one other project of the organization holding
+	// one of the resource's asset keys (the image or machine it scans), else
+	// the project a route names for the resource's cloud project, then for a
+	// folder above it; otherwise the finding stays in the router. Each
+	// project's share is a scan of its own there (`routed_from`).
+	//
+	// Corresponds with GET /projects/{projectID}/cloud-routing (the `GetCloudRouting` operationId).
+	GetCloudRouting(ctx context.Context, projectID ProjectID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetCloudRoutingWithBody Turn the project's cloud routing on or off
+	//
+	// Instance admin. Turning it off moves no finding back; later exports stay in the project.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /projects/{projectID}/cloud-routing (the `SetCloudRouting` operationId).
+	SetCloudRoutingWithBody(ctx context.Context, projectID ProjectID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// SetCloudRouting Turn the project's cloud routing on or off
+	//
+	// Instance admin. Turning it off moves no finding back; later exports stay in the project.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /projects/{projectID}/cloud-routing (the `SetCloudRouting` operationId).
+	SetCloudRouting(ctx context.Context, projectID ProjectID, body SetCloudRoutingJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateCloudRouteWithBody Route a cloud project's or folder's findings to a project
+	//
+	// Instance admin. The target project must be another project of the router's organization.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /projects/{projectID}/cloud-routing/routes (the `CreateCloudRoute` operationId).
+	CreateCloudRouteWithBody(ctx context.Context, projectID ProjectID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateCloudRoute Route a cloud project's or folder's findings to a project
+	//
+	// Instance admin. The target project must be another project of the router's organization.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /projects/{projectID}/cloud-routing/routes (the `CreateCloudRoute` operationId).
+	CreateCloudRoute(ctx context.Context, projectID ProjectID, body CreateCloudRouteJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// DeleteCloudRoute Remove a route
+	//
+	// Instance admin.
+	//
+	// Corresponds with DELETE /projects/{projectID}/cloud-routing/routes/{routeID} (the `DeleteCloudRoute` operationId).
+	DeleteCloudRoute(ctx context.Context, projectID ProjectID, routeID openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetProjectCompliance A project's posture against every framework
 	//
@@ -25678,6 +25816,122 @@ func (c *Client) CreateProjectBadgeToken(ctx context.Context, projectID ProjectI
 // Corresponds with GET /projects/{projectID}/children (the `GetProjectChildren` operationId).
 func (c *Client) GetProjectChildren(ctx context.Context, projectID ProjectID, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetProjectChildrenRequest(c.Server, projectID)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetCloudRouting Whether the project routes its cloud findings, and its routes
+//
+// Instance admin. A router project's split scans (an organization-wide
+// Security Command Center export) file each finding in the project that
+// owns its resource: the one other project of the organization holding
+// one of the resource's asset keys (the image or machine it scans), else
+// the project a route names for the resource's cloud project, then for a
+// folder above it; otherwise the finding stays in the router. Each
+// project's share is a scan of its own there (`routed_from`).
+//
+// Corresponds with GET /projects/{projectID}/cloud-routing (the `GetCloudRouting` operationId).
+func (c *Client) GetCloudRouting(ctx context.Context, projectID ProjectID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetCloudRoutingRequest(c.Server, projectID)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetCloudRoutingWithBody Turn the project's cloud routing on or off
+//
+// Instance admin. Turning it off moves no finding back; later exports stay in the project.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /projects/{projectID}/cloud-routing (the `SetCloudRouting` operationId).
+func (c *Client) SetCloudRoutingWithBody(ctx context.Context, projectID ProjectID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetCloudRoutingRequestWithBody(c.Server, projectID, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// SetCloudRouting Turn the project's cloud routing on or off
+//
+// Instance admin. Turning it off moves no finding back; later exports stay in the project.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /projects/{projectID}/cloud-routing (the `SetCloudRouting` operationId).
+func (c *Client) SetCloudRouting(ctx context.Context, projectID ProjectID, body SetCloudRoutingJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSetCloudRoutingRequest(c.Server, projectID, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateCloudRouteWithBody Route a cloud project's or folder's findings to a project
+//
+// Instance admin. The target project must be another project of the router's organization.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /projects/{projectID}/cloud-routing/routes (the `CreateCloudRoute` operationId).
+func (c *Client) CreateCloudRouteWithBody(ctx context.Context, projectID ProjectID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateCloudRouteRequestWithBody(c.Server, projectID, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateCloudRoute Route a cloud project's or folder's findings to a project
+//
+// Instance admin. The target project must be another project of the router's organization.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /projects/{projectID}/cloud-routing/routes (the `CreateCloudRoute` operationId).
+func (c *Client) CreateCloudRoute(ctx context.Context, projectID ProjectID, body CreateCloudRouteJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateCloudRouteRequest(c.Server, projectID, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// DeleteCloudRoute Remove a route
+//
+// Instance admin.
+//
+// Corresponds with DELETE /projects/{projectID}/cloud-routing/routes/{routeID} (the `DeleteCloudRoute` operationId).
+func (c *Client) DeleteCloudRoute(ctx context.Context, projectID ProjectID, routeID openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewDeleteCloudRouteRequest(c.Server, projectID, routeID)
 	if err != nil {
 		return nil, err
 	}
@@ -44335,6 +44589,175 @@ func NewGetProjectChildrenRequest(server string, projectID ProjectID) (*http.Req
 	return req, nil
 }
 
+// NewGetCloudRoutingRequest constructs an http.Request for the GetCloudRouting method
+func NewGetCloudRoutingRequest(server string, projectID ProjectID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "projectID", projectID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/projects/%s/cloud-routing", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewSetCloudRoutingRequest calls the generic SetCloudRouting builder with application/json body
+func NewSetCloudRoutingRequest(server string, projectID ProjectID, body SetCloudRoutingJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewSetCloudRoutingRequestWithBody(server, projectID, "application/json", bodyReader)
+}
+
+// NewSetCloudRoutingRequestWithBody constructs an http.Request for the SetCloudRouting method, with any body, and a specified content type
+func NewSetCloudRoutingRequestWithBody(server string, projectID ProjectID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "projectID", projectID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/projects/%s/cloud-routing", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewCreateCloudRouteRequest calls the generic CreateCloudRoute builder with application/json body
+func NewCreateCloudRouteRequest(server string, projectID ProjectID, body CreateCloudRouteJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateCloudRouteRequestWithBody(server, projectID, "application/json", bodyReader)
+}
+
+// NewCreateCloudRouteRequestWithBody constructs an http.Request for the CreateCloudRoute method, with any body, and a specified content type
+func NewCreateCloudRouteRequestWithBody(server string, projectID ProjectID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "projectID", projectID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/projects/%s/cloud-routing/routes", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewDeleteCloudRouteRequest constructs an http.Request for the DeleteCloudRoute method
+func NewDeleteCloudRouteRequest(server string, projectID ProjectID, routeID openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "projectID", projectID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "routeID", routeID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/projects/%s/cloud-routing/routes/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewGetProjectComplianceRequest constructs an http.Request for the GetProjectCompliance method
 func NewGetProjectComplianceRequest(server string, projectID ProjectID) (*http.Request, error) {
 	var err error
@@ -60585,6 +61008,66 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /projects/{projectID}/children (the `GetProjectChildren` operationId).
 	GetProjectChildrenWithResponse(ctx context.Context, projectID ProjectID, reqEditors ...RequestEditorFn) (*GetProjectChildrenResponse, error)
+
+	// GetCloudRoutingWithResponse Whether the project routes its cloud findings, and its routes
+	//
+	// Instance admin. A router project's split scans (an organization-wide
+	// Security Command Center export) file each finding in the project that
+	// owns its resource: the one other project of the organization holding
+	// one of the resource's asset keys (the image or machine it scans), else
+	// the project a route names for the resource's cloud project, then for a
+	// folder above it; otherwise the finding stays in the router. Each
+	// project's share is a scan of its own there (`routed_from`).
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /projects/{projectID}/cloud-routing (the `GetCloudRouting` operationId).
+	GetCloudRoutingWithResponse(ctx context.Context, projectID ProjectID, reqEditors ...RequestEditorFn) (*GetCloudRoutingResponse, error)
+
+	// SetCloudRoutingWithBodyWithResponse Turn the project's cloud routing on or off
+	//
+	// Instance admin. Turning it off moves no finding back; later exports stay in the project.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /projects/{projectID}/cloud-routing (the `SetCloudRouting` operationId).
+	SetCloudRoutingWithBodyWithResponse(ctx context.Context, projectID ProjectID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetCloudRoutingResponse, error)
+
+	// SetCloudRoutingWithResponse Turn the project's cloud routing on or off
+	//
+	// Instance admin. Turning it off moves no finding back; later exports stay in the project.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /projects/{projectID}/cloud-routing (the `SetCloudRouting` operationId).
+	SetCloudRoutingWithResponse(ctx context.Context, projectID ProjectID, body SetCloudRoutingJSONRequestBody, reqEditors ...RequestEditorFn) (*SetCloudRoutingResponse, error)
+
+	// CreateCloudRouteWithBodyWithResponse Route a cloud project's or folder's findings to a project
+	//
+	// Instance admin. The target project must be another project of the router's organization.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /projects/{projectID}/cloud-routing/routes (the `CreateCloudRoute` operationId).
+	CreateCloudRouteWithBodyWithResponse(ctx context.Context, projectID ProjectID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateCloudRouteResponse, error)
+
+	// CreateCloudRouteWithResponse Route a cloud project's or folder's findings to a project
+	//
+	// Instance admin. The target project must be another project of the router's organization.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /projects/{projectID}/cloud-routing/routes (the `CreateCloudRoute` operationId).
+	CreateCloudRouteWithResponse(ctx context.Context, projectID ProjectID, body CreateCloudRouteJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateCloudRouteResponse, error)
+
+	// DeleteCloudRouteWithResponse Remove a route
+	//
+	// Instance admin.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /projects/{projectID}/cloud-routing/routes/{routeID} (the `DeleteCloudRoute` operationId).
+	DeleteCloudRouteWithResponse(ctx context.Context, projectID ProjectID, routeID openapi_types.UUID, reqEditors ...RequestEditorFn) (*DeleteCloudRouteResponse, error)
 
 	// GetProjectComplianceWithResponse A project's posture against every framework
 	//
@@ -77239,6 +77722,240 @@ func (r GetProjectChildrenResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r GetProjectChildrenResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type GetCloudRoutingResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *CloudRouting
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetCloudRoutingResponse) GetJSON200() *CloudRouting {
+	return r.JSON200
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r GetCloudRoutingResponse) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r GetCloudRoutingResponse) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r GetCloudRoutingResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetCloudRoutingResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetCloudRoutingResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetCloudRoutingResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type SetCloudRoutingResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *CloudRouting
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r SetCloudRoutingResponse) GetJSON200() *CloudRouting {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r SetCloudRoutingResponse) GetJSON400() *Error {
+	return r.JSON400
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r SetCloudRoutingResponse) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r SetCloudRoutingResponse) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r SetCloudRoutingResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r SetCloudRoutingResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SetCloudRoutingResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r SetCloudRoutingResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type CreateCloudRouteResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *CloudRoute
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Error
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r CreateCloudRouteResponse) GetJSON201() *CloudRoute {
+	return r.JSON201
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r CreateCloudRouteResponse) GetJSON400() *Error {
+	return r.JSON400
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r CreateCloudRouteResponse) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r CreateCloudRouteResponse) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r CreateCloudRouteResponse) GetJSON409() *Error {
+	return r.JSON409
+}
+
+// GetBody returns the raw response body bytes
+func (r CreateCloudRouteResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateCloudRouteResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateCloudRouteResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CreateCloudRouteResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type DeleteCloudRouteResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r DeleteCloudRouteResponse) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r DeleteCloudRouteResponse) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r DeleteCloudRouteResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r DeleteCloudRouteResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r DeleteCloudRouteResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r DeleteCloudRouteResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -96096,6 +96813,102 @@ func (c *ClientWithResponses) GetProjectChildrenWithResponse(ctx context.Context
 	return ParseGetProjectChildrenResponse(rsp)
 }
 
+// GetCloudRoutingWithResponse Whether the project routes its cloud findings, and its routes
+//
+// Instance admin. A router project's split scans (an organization-wide
+// Security Command Center export) file each finding in the project that
+// owns its resource: the one other project of the organization holding
+// one of the resource's asset keys (the image or machine it scans), else
+// the project a route names for the resource's cloud project, then for a
+// folder above it; otherwise the finding stays in the router. Each
+// project's share is a scan of its own there (`routed_from`).
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /projects/{projectID}/cloud-routing (the `GetCloudRouting` operationId).
+func (c *ClientWithResponses) GetCloudRoutingWithResponse(ctx context.Context, projectID ProjectID, reqEditors ...RequestEditorFn) (*GetCloudRoutingResponse, error) {
+	rsp, err := c.GetCloudRouting(ctx, projectID, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetCloudRoutingResponse(rsp)
+}
+
+// SetCloudRoutingWithBodyWithResponse Turn the project's cloud routing on or off
+//
+// Instance admin. Turning it off moves no finding back; later exports stay in the project.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /projects/{projectID}/cloud-routing (the `SetCloudRouting` operationId).
+func (c *ClientWithResponses) SetCloudRoutingWithBodyWithResponse(ctx context.Context, projectID ProjectID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetCloudRoutingResponse, error) {
+	rsp, err := c.SetCloudRoutingWithBody(ctx, projectID, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetCloudRoutingResponse(rsp)
+}
+
+// SetCloudRoutingWithResponse Turn the project's cloud routing on or off
+//
+// Instance admin. Turning it off moves no finding back; later exports stay in the project.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /projects/{projectID}/cloud-routing (the `SetCloudRouting` operationId).
+func (c *ClientWithResponses) SetCloudRoutingWithResponse(ctx context.Context, projectID ProjectID, body SetCloudRoutingJSONRequestBody, reqEditors ...RequestEditorFn) (*SetCloudRoutingResponse, error) {
+	rsp, err := c.SetCloudRouting(ctx, projectID, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSetCloudRoutingResponse(rsp)
+}
+
+// CreateCloudRouteWithBodyWithResponse Route a cloud project's or folder's findings to a project
+//
+// Instance admin. The target project must be another project of the router's organization.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /projects/{projectID}/cloud-routing/routes (the `CreateCloudRoute` operationId).
+func (c *ClientWithResponses) CreateCloudRouteWithBodyWithResponse(ctx context.Context, projectID ProjectID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateCloudRouteResponse, error) {
+	rsp, err := c.CreateCloudRouteWithBody(ctx, projectID, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateCloudRouteResponse(rsp)
+}
+
+// CreateCloudRouteWithResponse Route a cloud project's or folder's findings to a project
+//
+// Instance admin. The target project must be another project of the router's organization.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /projects/{projectID}/cloud-routing/routes (the `CreateCloudRoute` operationId).
+func (c *ClientWithResponses) CreateCloudRouteWithResponse(ctx context.Context, projectID ProjectID, body CreateCloudRouteJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateCloudRouteResponse, error) {
+	rsp, err := c.CreateCloudRoute(ctx, projectID, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateCloudRouteResponse(rsp)
+}
+
+// DeleteCloudRouteWithResponse Remove a route
+//
+// Instance admin.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /projects/{projectID}/cloud-routing/routes/{routeID} (the `DeleteCloudRoute` operationId).
+func (c *ClientWithResponses) DeleteCloudRouteWithResponse(ctx context.Context, projectID ProjectID, routeID openapi_types.UUID, reqEditors ...RequestEditorFn) (*DeleteCloudRouteResponse, error) {
+	rsp, err := c.DeleteCloudRoute(ctx, projectID, routeID, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseDeleteCloudRouteResponse(rsp)
+}
+
 // GetProjectComplianceWithResponse A project's posture against every framework
 //
 // A control **passes** unless an open finding maps to it (by CWE, or by
@@ -110605,6 +111418,183 @@ func ParseGetProjectChildrenResponse(rsp *http.Response) (*GetProjectChildrenRes
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetCloudRoutingResponse parses an HTTP response from a GetCloudRoutingWithResponse call
+func ParseGetCloudRoutingResponse(rsp *http.Response) (*GetCloudRoutingResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetCloudRoutingResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest CloudRouting
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSetCloudRoutingResponse parses an HTTP response from a SetCloudRoutingWithResponse call
+func ParseSetCloudRoutingResponse(rsp *http.Response) (*SetCloudRoutingResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SetCloudRoutingResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest CloudRouting
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseCreateCloudRouteResponse parses an HTTP response from a CreateCloudRouteWithResponse call
+func ParseCreateCloudRouteResponse(rsp *http.Response) (*CreateCloudRouteResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateCloudRouteResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest CloudRoute
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseDeleteCloudRouteResponse parses an HTTP response from a DeleteCloudRouteWithResponse call
+func ParseDeleteCloudRouteResponse(rsp *http.Response) (*DeleteCloudRouteResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &DeleteCloudRouteResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
 
 	}
 

@@ -6407,6 +6407,76 @@ export interface paths {
         patch: operations["updateProjectTriageRule"];
         trace?: never;
     };
+    "/projects/{projectID}/cloud-routing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Whether the project routes its cloud findings, and its routes
+         * @description Instance admin. A router project's split scans (an organization-wide
+         *     Security Command Center export) file each finding in the project that
+         *     owns its resource: the one other project of the organization holding
+         *     one of the resource's asset keys (the image or machine it scans), else
+         *     the project a route names for the resource's cloud project, then for a
+         *     folder above it; otherwise the finding stays in the router. Each
+         *     project's share is a scan of its own there (`routed_from`).
+         */
+        get: operations["getCloudRouting"];
+        /**
+         * Turn the project's cloud routing on or off
+         * @description Instance admin. Turning it off moves no finding back; later exports stay in the project.
+         */
+        put: operations["setCloudRouting"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{projectID}/cloud-routing/routes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Route a cloud project's or folder's findings to a project
+         * @description Instance admin. The target project must be another project of the router's organization.
+         */
+        post: operations["createCloudRoute"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{projectID}/cloud-routing/routes/{routeID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove a route
+         * @description Instance admin.
+         */
+        delete: operations["deleteCloudRoute"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/{projectID}/triage-settings": {
         parameters: {
             query?: never;
@@ -9962,6 +10032,11 @@ export interface components {
             readonly source_root?: string;
             /**
              * Format: uuid
+             * @description The router project that filed this scan here, as its share of an organization-wide cloud export (see Cloud routing).
+             */
+            readonly routed_from?: string | null;
+            /**
+             * Format: uuid
              * @description Set when this scan's content hash matched its target's previous
              *     completed scan: the pipeline was skipped (`INGEST_SKIP_UNCHANGED`)
              *     and this scan merely carried the earlier findings forward. `null`
@@ -11851,6 +11926,24 @@ export interface components {
             allow_skip_global_rules?: boolean;
             /** Format: date-time */
             readonly updated_at?: string;
+        };
+        CloudRouting: {
+            /** @description Whether the project routes its split scans' findings. */
+            enabled?: boolean;
+            routes?: components["schemas"]["CloudRoute"][];
+        };
+        CloudRoute: {
+            /** Format: uuid */
+            id?: string;
+            /** Format: uuid */
+            router_project_id?: string;
+            /** @enum {string} */
+            kind?: "gcp_project" | "gcp_folder";
+            value?: string;
+            /** Format: uuid */
+            project_id?: string;
+            /** Format: date-time */
+            created_at?: string;
         };
         ProjectTriageSettings: {
             /** @description The project skips global triage rules and global vulnerability policies (counts only while allow_skip_global_rules is on). */
@@ -23794,6 +23887,121 @@ export interface operations {
                 };
             };
             400: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
+    getCloudRouting: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectID: components["parameters"]["ProjectID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudRouting"];
+                };
+            };
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
+    setCloudRouting: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectID: components["parameters"]["ProjectID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    enabled: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudRouting"];
+                };
+            };
+            400: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+        };
+    };
+    createCloudRoute: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectID: components["parameters"]["ProjectID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    kind: "gcp_project" | "gcp_folder";
+                    /** @description The Google Cloud project id, or the folder's display name (matched case-insensitively). */
+                    value: string;
+                    /** Format: uuid */
+                    project_id: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudRoute"];
+                };
+            };
+            400: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+        };
+    };
+    deleteCloudRoute: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectID: components["parameters"]["ProjectID"];
+                routeID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["Error"];
             404: components["responses"]["Error"];
         };
     };
