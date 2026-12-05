@@ -976,7 +976,13 @@ and `internal/server/smoke_test.go` (missing smoke wiring causes a nil panic in 
   only it replaces or clears them), a `kubernetes` asset per workload
   (`deployed_as`), and exposure raised through `RaiseExposure` followed by
   `Reprioritize` + `Deduplicate`. Running builds count for a registry report
-  (`ResolveIdentities` returns current ∪ deployed digests).
+  (`ResolveIdentities` returns current ∪ deployed digests). A workload is
+  named by its long-lived controller (`workloadOf`: a custom controller's
+  pods are one workload per namespace, never one per run). Provenance is
+  `deployed_source` on the relations it writes and the workload assets it
+  creates; `removeGone` deletes only those, and an asset only when nothing
+  else (findings, scans, another relation) holds it. Never remove a relation
+  or asset without that column: a person's stays.
 - Auto-close is scoped to the scan's target. `CloseMissing` only closes a
   finding whose `last_scan_id` scan had the same `asset_id` and `branch` as the
   closing scan (no last scan ⇒ the project-level target: no asset, no branch). A
