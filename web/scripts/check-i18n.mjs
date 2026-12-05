@@ -1,7 +1,9 @@
 // Every locale's catalogue has exactly the English keys, the same {param}
 // placeholders, and the same plural shape ("one|other"). svelte-check catches
 // a missing key in a typed catalogue; this also catches an extra key, a
-// dropped or misspelt placeholder, and a lost plural form. Run by pnpm check.
+// dropped or misspelt placeholder, and a lost plural form. No catalogue may
+// hold an HTML entity: Svelte escapes interpolated text, so "&amp;" would show
+// as written. Run by pnpm check.
 import { readdirSync } from 'node:fs';
 import en from '../src/lib/i18n/en.js';
 
@@ -16,7 +18,16 @@ for (const file of readdirSync(dir).filter((f) => f.endsWith('.js') && f !== 'en
 const placeholders = (/** @type {string} */ s) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort().join(',');
 const forms = (/** @type {string} */ s) => s.split('|').length;
 
+const entity = /&(#\d+|#x[0-9a-f]+|[a-z]+);/i;
 let errors = 0;
+for (const [name, cat] of Object.entries({ en, ...catalogues })) {
+	for (const [key, s] of Object.entries(/** @type {Record<string, string>} */ (cat))) {
+		if (entity.test(s)) {
+			console.error(`${name}: ${key} holds an HTML entity (${s.match(entity)?.[0]}); write the character itself`);
+			errors++;
+		}
+	}
+}
 for (const [name, cat] of Object.entries(catalogues)) {
 	for (const key of Object.keys(en)) {
 		if (!(key in cat)) {
