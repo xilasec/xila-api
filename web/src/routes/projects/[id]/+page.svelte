@@ -17,6 +17,7 @@
 	import SlaPolicyEditor from '#lib/components/SlaPolicyEditor.svelte';
 	import IssueTrackerEditor from '#lib/components/IssueTrackerEditor.svelte';
 	import ConnectorsEditor from '#lib/components/ConnectorsEditor.svelte';
+	import CloudRoutingEditor from '#lib/components/CloudRoutingEditor.svelte';
 	import VulnBadge from '#lib/components/VulnBadge.svelte';
 	import State from '#lib/components/State.svelte';
 	import Field from '#lib/components/Field.svelte';
@@ -109,11 +110,14 @@
 	let serviceSummary = $state(/** @type {any} */ (null)); // declared services of the current SBOMs (default version)
 	let error = $state('');
 
-	const TABS = ['findings', 'fix-plan', 'remediation', 'trends', 'branches', 'scans', 'engagements', 'acceptances', 'sboms', 'components', 'policies', 'vex', 'assets', 'compliance', 'gate', 'sla', 'rules', 'issues', 'connectors', 'alerts', 'members'];
+	const TABS = ['findings', 'fix-plan', 'remediation', 'trends', 'branches', 'scans', 'engagements', 'acceptances', 'sboms', 'components', 'policies', 'vex', 'assets', 'compliance', 'gate', 'sla', 'rules', 'issues', 'connectors', 'cloud-routing', 'alerts', 'members'];
 	// Tabs that belong to a switchable feature (hidden while it is off).
 	/** @type {Record<string, string>} */
 	const TAB_FEATURE = { remediation: 'remediation', engagements: 'engagements' };
-	const visibleTabs = $derived(TABS.filter((tb) => !TAB_FEATURE[tb] || isOn($features, TAB_FEATURE[tb])));
+	// Cloud routing files findings in other projects: an instance admin's.
+	const visibleTabs = $derived(
+		TABS.filter((tb) => (!TAB_FEATURE[tb] || isOn($features, TAB_FEATURE[tb])) && (tb !== 'cloud-routing' || !!$me?.is_admin))
+	);
 	// The tabs, grouped into a few sections: the section row picks one, the
 	// row under it its tabs. A section remembers the tab last opened in it.
 	const SECTIONS = [
@@ -122,7 +126,7 @@
 		{ key: 'inventory', tabs: ['sboms', 'components', 'assets', 'branches', 'scans'] },
 		{ key: 'trends', tabs: ['trends'] },
 		{ key: 'governance', tabs: ['policies', 'compliance', 'gate', 'sla', 'rules'] },
-		{ key: 'integrations', tabs: ['issues', 'connectors', 'alerts'] },
+		{ key: 'integrations', tabs: ['issues', 'connectors', 'cloud-routing', 'alerts'] },
 		{ key: 'access', tabs: ['members'] }
 	];
 	const visibleSections = $derived(
@@ -1908,6 +1912,8 @@
 		{/if}
 	{:else if tab === 'issues'}
 		<div class="max-w-3xl"><IssueTrackerEditor projectId={id} /></div>
+	{:else if tab === 'cloud-routing'}
+		<CloudRoutingEditor projectId={id} />
 	{:else if tab === 'connectors'}
 		<ConnectorsEditor
 			projectId={id}

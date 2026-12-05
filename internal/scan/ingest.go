@@ -160,6 +160,9 @@ type Service struct {
 	// gate re-evaluates and stores a project version's CI gate result after
 	// ingest (internal/gate.Evaluator). Optional.
 	gate gateReevaluator
+	// routing files a router project's cloud export in the projects owning
+	// its resources (see WithRouting). Optional.
+	routing cloudRouter
 }
 
 // gateReevaluator re-evaluates and stores a project version's gate state
@@ -437,6 +440,21 @@ func (s *Service) runPipeline(ctx context.Context, sc Scan, raw io.Reader, forma
 		return Scan{}, err
 	}
 
+	// A router project's export is filed in the projects owning its
+	// resources; this scan keeps the router's own share.
+	parsed, err = s.route(ctx, sc, parser, parsed, closeMissing, trySkip)
+	if err != nil {
+		if _, ferr := s.scans.Finalize(ctx, sc.ID, domain.ScanFailed, nil, err.Error(), ""); ferr != nil {
+			return Scan{}, errors.Join(err, ferr)
+		}
+		return Scan{}, err
+	}
+	return s.processParsed(ctx, sc, parser, parsed, closeMissing, trySkip)
+}
+
+// processParsed is the pipeline from parsed findings on: assets, stale image
+// builds, skip-unchanged, upsert, then finish.
+func (s *Service) processParsed(ctx context.Context, sc Scan, parser scanner.Parser, parsed []scanner.ParsedFinding, closeMissing, trySkip bool) (Scan, error) {
 	split, err := s.splitAssets(ctx, sc, parser, parsed)
 	if err != nil {
 		if _, ferr := s.scans.Finalize(ctx, sc.ID, domain.ScanFailed, nil, err.Error(), ""); ferr != nil {

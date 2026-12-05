@@ -325,6 +325,17 @@ export const api = {
 	/** @param {Record<string, any>} settings */
 	setSlaSettings: (settings) => request('PUT', '/sla/settings', { body: settings }),
 
+	// Cloud routing (instance admin): a router project's cloud export is filed
+	// in the projects owning its resources.
+	/** @param {string} projectId */
+	cloudRouting: (projectId) => request('GET', `/projects/${projectId}/cloud-routing`),
+	/** @param {string} projectId @param {boolean} enabled */
+	setCloudRouting: (projectId, enabled) => request('PUT', `/projects/${projectId}/cloud-routing`, { body: { enabled } }),
+	/** @param {string} projectId @param {{ kind: string, value: string, project_id: string }} route */
+	createCloudRoute: (projectId, route) => request('POST', `/projects/${projectId}/cloud-routing/routes`, { body: route }),
+	/** @param {string} projectId @param {string} routeId */
+	deleteCloudRoute: (projectId, routeId) => request('DELETE', `/projects/${projectId}/cloud-routing/routes/${routeId}`),
+
 	// --- issue trackers (one per project; token write-only) + finding links ---
 	/** @param {string} projectId */
 	issueTracker: (projectId) => request('GET', `/projects/${projectId}/issue-tracker`),

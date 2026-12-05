@@ -78,6 +78,8 @@ tags:
     description: Record once whether a vulnerability actually affects you.
   - name: Assets
     description: The things findings are attached to (repos, images, cloud resources).
+  - name: Cloud routing
+    description: File an organization-wide cloud export's findings in the projects owning their resources.
   - name: Custom fields
     description: Admin-defined typed fields on projects, assets and findings.
   - name: Custom parsers
@@ -8440,6 +8442,93 @@ paths:
       responses:
         "204": { description: Deleted }
         "404": { $ref: "#/components/responses/Error" }
+  /projects/{projectID}/cloud-routing:
+    get:
+      operationId: getCloudRouting
+      tags: [Cloud routing]
+      summary: Whether the project routes its cloud findings, and its routes
+      description: |
+        Instance admin. A router project's split scans (an organization-wide
+        Security Command Center export) file each finding in the project that
+        owns its resource: the one other project of the organization holding
+        one of the resource's asset keys (the image or machine it scans), else
+        the project a route names for the resource's cloud project, then for a
+        folder above it; otherwise the finding stays in the router. Each
+        project's share is a scan of its own there (`routed_from`).
+      parameters: [{ $ref: "#/components/parameters/ProjectID" }]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CloudRouting" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: setCloudRouting
+      tags: [Cloud routing]
+      summary: Turn the project's cloud routing on or off
+      description: Instance admin. Turning it off moves no finding back; later exports stay in the project.
+      parameters: [{ $ref: "#/components/parameters/ProjectID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CloudRouting" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /projects/{projectID}/cloud-routing/routes:
+    post:
+      operationId: createCloudRoute
+      tags: [Cloud routing]
+      summary: Route a cloud project's or folder's findings to a project
+      description: Instance admin. The target project must be another project of the router's organization.
+      parameters: [{ $ref: "#/components/parameters/ProjectID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, value, project_id]
+              properties:
+                kind: { type: string, enum: [gcp_project, gcp_folder] }
+                value: { type: string, description: "The Google Cloud project id, or the folder's display name (matched case-insensitively)." }
+                project_id: { type: string, format: uuid }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CloudRoute" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /projects/{projectID}/cloud-routing/routes/{routeID}:
+    delete:
+      operationId: deleteCloudRoute
+      tags: [Cloud routing]
+      summary: Remove a route
+      description: Instance admin.
+      parameters:
+        - { $ref: "#/components/parameters/ProjectID" }
+        - { name: routeID, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "204": { description: Deleted }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /projects/{projectID}/triage-settings:
     get:
       operationId: getProjectTriageSettings
@@ -12406,6 +12495,11 @@ components:
             matcher) or where hashing failed. See `unchanged_of`.
         split_assets: { type: boolean, readOnly: true, description: The upload filed its findings under one host asset per machine. }
         source_root: { type: string, readOnly: true, description: The directory the scanner ran in; absolute file paths under it were stored relative to it. }
+        routed_from:
+          type: [string, "null"]
+          format: uuid
+          readOnly: true
+          description: The router project that filed this scan here, as its share of an organization-wide cloud export (see Cloud routing).
         unchanged_of:
           type: [string, "null"]
           format: uuid
@@ -13982,6 +14076,22 @@ components:
       properties:
         allow_skip_global_rules: { type: boolean, description: "Whether project owners may opt their project out of global triage rules and global vulnerability policies." }
         updated_at: { type: string, format: date-time, readOnly: true }
+    CloudRouting:
+      type: object
+      properties:
+        enabled: { type: boolean, description: Whether the project routes its split scans' findings. }
+        routes:
+          type: array
+          items: { $ref: "#/components/schemas/CloudRoute" }
+    CloudRoute:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        router_project_id: { type: string, format: uuid }
+        kind: { type: string, enum: [gcp_project, gcp_folder] }
+        value: { type: string }
+        project_id: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
     ProjectTriageSettings:
       type: object
       properties:

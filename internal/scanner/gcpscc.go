@@ -69,6 +69,9 @@ type sccResource struct {
 	ProjectDisplayName string `json:"projectDisplayName"`
 	ProjectName        string `json:"projectName"`
 	Location           string `json:"location"`
+	Folders            []struct {
+		DisplayName string `json:"resourceFolderDisplayName"`
+	} `json:"folders"`
 }
 
 type sccFinding struct {
@@ -255,6 +258,15 @@ func sccFindings(f sccFinding, res sccResource) []ParsedFinding {
 	setIf("resource_type", res.Type)
 	setIf("resource_display_name", res.DisplayName)
 	setIf("gcp_project", res.ProjectDisplayName)
+	var folders []string
+	for _, f := range res.Folders {
+		if f.DisplayName != "" {
+			folders = append(folders, f.DisplayName)
+		}
+	}
+	if len(folders) > 0 {
+		meta["gcp_folders"] = folders
+	}
 	setIf("location", res.Location)
 	setIf("event_time", f.EventTime)
 	setIf("create_time", f.CreateTime)

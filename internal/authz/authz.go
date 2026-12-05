@@ -476,6 +476,12 @@ func baseScope(path, method string) routeScope {
 		if len(segs) >= 3 && (segs[2] == "triage-rules" || segs[2] == "triage-settings" || segs[2] == "vuln-policies") && !get {
 			s.minRole = domain.TeamOwner
 		}
+		// Cloud routing files an export's findings in other projects of the
+		// organization: only an instance admin designates a router and its
+		// routes.
+		if len(segs) >= 3 && segs[2] == "cloud-routing" {
+			s.adminOnly = true
+		}
 		return s
 	case "scans":
 		if len(segs) >= 2 {

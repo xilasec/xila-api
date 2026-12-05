@@ -28,6 +28,7 @@ import (
 	"github.com/xilasec/xila-api/internal/audit"
 	"github.com/xilasec/xila-api/internal/auth"
 	"github.com/xilasec/xila-api/internal/badge"
+	"github.com/xilasec/xila-api/internal/cloudroute"
 	"github.com/xilasec/xila-api/internal/compliance"
 	"github.com/xilasec/xila-api/internal/component"
 	"github.com/xilasec/xila-api/internal/computed"
@@ -267,6 +268,7 @@ func run() error {
 	sbomRepo := sbom.NewRepository(db)
 	pkgmetaRepo := pkgmeta.NewRepository(db)
 	assetRepo := asset.NewRepository(db)
+	cloudRouteRepo := cloudroute.NewRepository(db)
 	assetSvc := asset.NewService(assetRepo, findingRepo)
 	complianceRepo := compliance.NewRepository(db)
 	// Reporting reads go to readDB (replica / capped pool); the snapshot job
@@ -412,6 +414,7 @@ func run() error {
 		WithFollowUps(remediationSvc).
 		WithSkipUnchanged(cfg.Ingest.SkipUnchanged).
 		WithAssets(assetRepo).
+		WithRouting(cloudRouteRepo).
 		WithPayloadStore(payloadStore).
 		WithCustomParsers(customParserSvc).
 		WithGate(gateEval)
@@ -646,6 +649,7 @@ func run() error {
 		PSIRT:        psirt.NewHandler(psirtSvc, psirtRepo),
 		PkgMeta:      pkgmeta.NewHandler(pkgmetaRepo, pkgmetaSvc).WithPrivateRegistries(privateRegistries),
 		Component:    component.NewHandler(componentSvc),
+		CloudRouting: cloudroute.NewHandler(cloudRouteRepo),
 		Correlation:  correlation.NewHandler(correlationSvc),
 		ApiToken:     apitoken.NewHandler(tokenRepo, tokenSvc).WithReauthWindow(cfg.JWT.ReauthWindow),
 		SvcAccount:   serviceaccount.NewHandler(serviceaccount.NewRepository(db), tokenSvc, tokenRepo, cfg.ServiceAccounts.KeyMaxDays),

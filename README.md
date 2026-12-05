@@ -3187,6 +3187,22 @@ with no image scan, the newest build the registry reports), so findings of old
 builds don't keep the image's findings open. SCC findings about an image are
 located at the image, not the build, so a new push doesn't recreate them.
 
+Cloud routing. An organization-wide export (a Security Command Center export
+spans every project of the organization) belongs in many Xila projects. An
+instance admin marks one project a cloud router (project → Integrations →
+Cloud routing, or `PUT /projects/{id}/cloud-routing`); its split scans file each
+finding in the project that owns the resource: the one other project of the
+organization holding one of the resource's identity keys (the image CI scans
+there, the VM its host scanner reports), else the project an admin route names
+for the resource's Google Cloud project, then for a folder above it; the rest
+stays in the router. A resource two projects scan stays in the router rather
+than be guessed. Each project's share is a scan of its own there
+(`routed_from` names the router), so dedup, auto-close, alerts and gates run
+per project, and a project that held findings the router filed earlier gets
+its share even when it's empty, so its fixed findings close. A finding that
+moves projects (a project starts scanning the image) starts its history in the
+new project.
+
 ### Backpressure & queue visibility
 
 Accepting an upload we can't process for an hour is worse than refusing it. The

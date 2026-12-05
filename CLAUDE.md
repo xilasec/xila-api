@@ -952,6 +952,15 @@ and `internal/server/smoke_test.go` (missing smoke wiring causes a nil panic in 
   image scans; `scan.staleBuilds`), and a finding about an image is located at
   the image, never the build (a digest in `FilePath` would recreate it on
   every push).
+- Cloud routing (`internal/cloudroute`): a router project's split scans are
+  filed per owning project by `scan.Service.route` (asset key held by exactly
+  one other live project of the org, else a `cloud_routes` rule by GCP
+  project then folder, else the router). Each share runs the normal pipeline
+  as its own scan (`processParsed`, `scans.routed_from`); a project with live
+  routed findings always gets a share so `CloseMissing` can close them.
+  Routing is admin-only (`authz`: `.../cloud-routing`), and routes never cross
+  orgs (`cloud_routes_same_org` trigger). Never resolve two candidate owners
+  by order: an ambiguous resource stays in the router.
 - Auto-close is scoped to the scan's target. `CloseMissing` only closes a
   finding whose `last_scan_id` scan had the same `asset_id` and `branch` as the
   closing scan (no last scan ⇒ the project-level target: no asset, no branch). A
