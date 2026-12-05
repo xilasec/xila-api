@@ -1546,7 +1546,7 @@ func (r *Repository) CloseMissing(ctx context.Context, projectID, scanner, scanI
 		                WHERE c.sbom_id IN (SELECT DISTINCT ON (artifact) id FROM sboms
 		                                    WHERE project_id = $1 AND version_id = cur.version_id
 		                                    ORDER BY artifact, created_at DESC, id DESC)
-		                  AND ((c.purl <> '' AND f.purl = c.purl)
+		                  AND (f.purl = NULLIF(c.purl, '')
 		                    OR (lower(f.package_name) = lower(c.name) AND f.package_version = c.version)))
 		  )
 		RETURNING f.id`

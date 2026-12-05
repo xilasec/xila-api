@@ -282,7 +282,10 @@ SBOM history: "is this component vulnerable" has one definition,
 `sbom_vulns` for that snapshot and scanner findings on that exact package version in
 any status except `false_positive`, keyed by min CVE, else advisory/rule id.
 `SnapshotVulnerabilities` and `VulnerabilityTimeline` repeat the same rule, so change
-all three together. A component's advisory match key is its purl, else its CPE
+all three together. Match a finding's purl to a component's as
+`f.purl = NULLIF(c.purl, '')`, never `c.purl <> '' AND f.purl = c.purl`: the
+planner probes the index before the guard, and an empty purl (most of an
+image's components) hits every purl-less finding of the instance. A component's advisory match key is its purl, else its CPE
 (`SnapshotComponent.MatchKey` / `componentKeySQL`). `sbom_vulns.purl` holds that key,
 so join advisories on `componentKeySQL`, not on `c.purl`. CPE-only components are
 looked up through `CPESource` (the `nvd` source). A CPE failure is partial and does not

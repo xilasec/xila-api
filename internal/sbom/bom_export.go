@@ -42,7 +42,7 @@ func (r *Repository) SnapshotTriage(ctx context.Context, sbomID string) ([]Triag
 		JOIN sboms s ON s.id = c.sbom_id
 		JOIN findings f ON f.project_id = c.project_id AND f.version_id = s.version_id
 		 AND f.duplicate_of IS NULL AND f.category <> 'license' AND f.scanner <> 'policy' AND` + archive.Finding("f") + `
-		 AND ((c.purl <> '' AND f.purl = c.purl)
+		 AND (f.purl = NULLIF(c.purl, '')
 		   OR (f.package_name <> '' AND lower(f.package_name) = lower(c.name) AND f.package_version = c.version))
 		LEFT JOIN LATERAL (
 			-- A risk_accepted finding's reason and expiry are its approved acceptance's.
