@@ -49,6 +49,11 @@
       "Target": "python:3.11-slim (debian 12.5)",
       "Class": "os-pkgs",
       "Type": "debian",
+      "Packages": [
+        {"ID": "libc6@2.36-9+deb12u1", "Name": "libc6", "SrcName": "glibc", "SrcVersion": "2.36-9+deb12u1"},
+        {"ID": "libssl3@3.0.11-1~deb12u2", "Name": "libssl3", "SrcName": "openssl", "SrcVersion": "3.0.11-1~deb12u2"},
+        {"ID": "openssl@3.0.11-1~deb12u2", "Name": "openssl", "SrcName": "openssl", "SrcVersion": "3.0.11-1~deb12u2"}
+      ],
       "Vulnerabilities": [
         {
           "VulnerabilityID": "CVE-2023-4911",

@@ -51,6 +51,30 @@ func TestGrypeParse(t *testing.T) {
 	}
 }
 
+// A distro package carries its source package (Grype's upstream, else the
+// package itself, which Grype doesn't repeat as its own upstream); a language
+// package carries none.
+func TestGrypeSourcePackage(t *testing.T) {
+	const report = `{"source":{"type":"image","target":{"userInput":"nginx:1.27"}},"matches":[
+	  {"vulnerability":{"id":"CVE-2024-12797","severity":"High"},
+	   "artifact":{"name":"libssl3","version":"3.3.2-r0","type":"apk","purl":"pkg:apk/alpine/libssl3@3.3.2-r0?upstream=openssl",
+	     "upstreams":[{"name":"openssl"}]}},
+	  {"vulnerability":{"id":"CVE-2024-58251","severity":"Low"},
+	   "artifact":{"name":"busybox","version":"1.36.1-r29","type":"apk","purl":"pkg:apk/alpine/busybox@1.36.1-r29"}},
+	  {"vulnerability":{"id":"CVE-2024-6345","severity":"High"},
+	   "artifact":{"name":"setuptools","version":"65.5.0","type":"python","purl":"pkg:pypi/setuptools@65.5.0"}}]}`
+	got, err := Grype{}.Parse(strings.NewReader(report))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"openssl", "busybox", ""} {
+		src, _ := got[i].Metadata[MetaSourcePackage].(string)
+		if src != want {
+			t.Errorf("%s source package = %q, want %q", got[i].Package, src, want)
+		}
+	}
+}
+
 func TestOSVScannerParse(t *testing.T) {
 	const report = `{"results":[{"source":{"path":"/app/go.mod"},"packages":[
 	  {"package":{"name":"golang.org/x/net","version":"0.0.1","ecosystem":"Go"},
