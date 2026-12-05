@@ -2040,29 +2040,46 @@ func (r *Repository) deduplicate(ctx context.Context, projectID string, full boo
 	// the same CVE on two branches, or in two images of the project, is two
 	// independent exposures, never one another's duplicate. (A finding never
 	// changes asset: the asset is part of its fingerprint.)
+	//
+	// An OS package finding keys on its source package
+	// (finding_source_package): the report's own, else another finding's on
+	// the same asset and binary package. So a scan that names sources also
+	// re-keys the asset's findings that lacked one (an SCC RPM finding after
+	// a Grype scan of the same machine), and those re-keyed findings join
+	// the election below like this scan's own.
 	rows, err := tx.Query(ctx, `
 		UPDATE findings SET correlation_key = k.key
 		FROM (
 			SELECT id, version_id, asset_id, correlation_key AS old_key,
-				finding_correlation_key(cve, package_name, purl, file_path, line, cwe, category, rule_id, scanner) AS key
-			FROM findings
+				finding_correlation_key(cve, package_name, purl,
+					finding_source_package(project_id, asset_id, package_name, purl, metadata),
+					file_path, line, cwe, category, rule_id, scanner) AS key
+			FROM findings f
 			WHERE project_id = $1
-			  AND ($4::boolean OR last_scan_id = $2 OR id = ANY($3))
+			  AND ($4::boolean OR last_scan_id = $2 OR id = ANY($3)
+			       OR (purl ~ '^pkg:(apk|deb|rpm|alpm)/' AND coalesce(metadata->>'source_package', '') = ''
+			           AND EXISTS (SELECT 1 FROM findings s
+			               WHERE s.project_id = $1 AND s.last_scan_id = $2
+			                 AND s.package_name = f.package_name AND s.asset_id IS NOT DISTINCT FROM f.asset_id
+			                 AND s.metadata->>'source_package' <> '')))
 			  AND NOT duplicate_manual
 		) k
 		WHERE findings.id = k.id AND findings.correlation_key IS DISTINCT FROM k.key
-		RETURNING k.version_id::text || '|' || coalesce(k.asset_id::text, '') || '|' || k.old_key`,
+		RETURNING k.id, k.version_id::text || '|' || coalesce(k.asset_id::text, '') || '|' || k.old_key`,
 		projectID, scan, ids, full)
 	if err != nil {
 		return 0, fmt.Errorf("dedup keys: %w", err)
 	}
 	var vacated []string // "version|asset|key" groups a finding moved out of
+	touched := append([]string(nil), ids...)
 	for rows.Next() {
+		var id string
 		var old *string
-		if err := rows.Scan(&old); err != nil {
+		if err := rows.Scan(&id, &old); err != nil {
 			rows.Close()
 			return 0, fmt.Errorf("dedup keys: %w", err)
 		}
+		touched = append(touched, id)
 		if old != nil {
 			vacated = append(vacated, *old)
 		}
@@ -2071,6 +2088,7 @@ func (r *Repository) deduplicate(ctx context.Context, projectID string, full boo
 	if err := rows.Err(); err != nil {
 		return 0, fmt.Errorf("dedup keys: %w", err)
 	}
+	ids = touched
 
 	// 2. Elect a primary per affected group and point the rest at it. Computing
 	// every finding's target duplicate_of (NULL for primaries, for ungrouped and

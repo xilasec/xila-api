@@ -1101,7 +1101,12 @@ appsec, SCA, and CSPM/KSPM findings.
 Cross-tool dedup: the same CVE in the same package reported by two scanners
 (e.g. Trivy *and* Grype) is one issue, not two. On every ingest, findings are
 grouped by a scanner-agnostic correlation key: CVE findings key on min CVE +
-package (or + location for a package-less CVE, e.g. network/DAST); findings
+package (or + location for a package-less CVE, e.g. network/DAST). For an OS
+package the package part is its *source* package, so libssl3 and libcrypto3
+(both built from openssl, one upgrade) are one finding, and Security Command
+Center's Debian/Ubuntu findings (named by source) meet Trivy's and Grype's
+(named by binary); a report that doesn't name the source borrows it from
+another report of the same package on the same asset. Findings
 with no CVE (SAST, secrets, IaC) key on category + file path + line, plus CWE
 when the finding has one (a CWE-bearing and a CWE-less report at the same line
 never share a key; two CWE-less reports there still fall back to location

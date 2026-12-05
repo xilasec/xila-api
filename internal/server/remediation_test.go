@@ -128,9 +128,11 @@ func TestRemediationActions(t *testing.T) {
 	}
 	kinds := changesByKind(props)
 	bi := kinds["base_image"]
-	if len(bi) != 1 || bi[0]["closes"] != float64(3) || bi[0]["key"] != "python:3.11-slim|debian 12.5" ||
+	// libssl3 and openssl report one CVE in one source package (openssl):
+	// one finding.
+	if len(bi) != 1 || bi[0]["closes"] != float64(2) || bi[0]["key"] != "python:3.11-slim|debian 12.5" ||
 		bi[0]["title"] != "Rebuild python:3.11-slim on a patched base image (debian 12.5)" {
-		t.Fatalf("base-image proposals = %v (libc6, libssl3, openssl; zlib1g has no fix)", bi)
+		t.Fatalf("base-image proposals = %v (libc6, openssl; zlib1g has no fix)", bi)
 	}
 	upgrades := map[string]string{}
 	for _, c := range kinds["package_upgrade"] {
@@ -171,8 +173,11 @@ func TestRemediationActions(t *testing.T) {
 		planned = append(planned, f.(map[string]any)["package"].(string))
 	}
 	slices.Sort(planned)
-	if !slices.Contains(planned, "pip") || !slices.Contains(planned, "setuptools") || !slices.Contains(planned, "libssl3") {
-		t.Errorf("fix plan packages = %v", planned)
+	// libssl3 and openssl are one finding (one source package): whichever is
+	// its primary names the fix, once.
+	if !slices.Contains(planned, "pip") || !slices.Contains(planned, "setuptools") ||
+		slices.Contains(planned, "libssl3") == slices.Contains(planned, "openssl") {
+		t.Errorf("fix plan packages = %v, want pip, setuptools and one of libssl3/openssl", planned)
 	}
 
 	// Accepting: editors only.
@@ -184,8 +189,8 @@ func TestRemediationActions(t *testing.T) {
 		t.Errorf("accepting an unknown proposal = %d, want 404", resp.StatusCode)
 	}
 	resp, action := req(t, app, http.MethodPost, "/api/v1/projects/"+web+"/remediation", lead, accept)
-	if resp.StatusCode != http.StatusCreated || action["kind"] != "base_image" || action["findings"] != float64(3) ||
-		action["open_findings"] != float64(3) || action["max_severity"] != "high" || action["status"] != "open" ||
+	if resp.StatusCode != http.StatusCreated || action["kind"] != "base_image" || action["findings"] != float64(2) ||
+		action["open_findings"] != float64(2) || action["max_severity"] != "high" || action["status"] != "open" ||
 		action["created_by_email"] != "lead@xila.io" {
 		t.Fatalf("accept = %d %v", resp.StatusCode, action)
 	}
@@ -214,7 +219,7 @@ func TestRemediationActions(t *testing.T) {
 	if got, err := time.Parse(time.RFC3339Nano, action["due_at"].(string)); err != nil || !got.Equal(earliest) {
 		t.Errorf("due_at = %v, want the earliest finding deadline %v", action["due_at"], earliest)
 	}
-	if libcID == "" || len(fl["findings"].([]any)) != 3 {
+	if libcID == "" || len(fl["findings"].([]any)) != 2 {
 		t.Fatalf("action findings = %v", fl)
 	}
 
@@ -261,12 +266,12 @@ func TestRemediationActions(t *testing.T) {
 	}
 	issue := gh.created[0]
 	gh.mu.Unlock()
-	if issue["title"] != "[high] Rebuild python:3.11-slim on a patched base image (debian 12.5) (3 findings)" {
+	if issue["title"] != "[high] Rebuild python:3.11-slim on a patched base image (debian 12.5) (2 findings)" {
 		t.Errorf("ticket title = %q", issue["title"])
 	}
 	body, _ := issue["body"].(string)
 	for _, want := range []string{
-		"Change: base image rebuild", "Owner: lead@xila.io", "Closes: 3 findings",
+		"Change: base image rebuild", "Owner: lead@xila.io", "Closes: 2 findings",
 		"Due: " + earliest.UTC().Format(time.DateOnly),
 		"- [high] glibc: buffer overflow in ld.so leading to privilege escalation (CVE-2023-4911) — libc6@2.36-9+deb12u1 https://xila.test/findings/" + libcID,
 		"View in Xila: https://xila.test/projects/" + web + "?tab=remediation",

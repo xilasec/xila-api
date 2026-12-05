@@ -168,6 +168,18 @@ func decodeJSONLines(r io.Reader, fn func(json.RawMessage) error) error {
 // a split-assets scan files the finding under that resource's asset.
 const MetaCloudResource = "cloud_resource"
 
+// MetaSourcePackage is the metadata key a parser sets to an OS package's
+// source package (openssl for libssl3 and libcrypto3) when the report names
+// it. OS findings deduplicate on the CVE plus the source package (SQL
+// finding_package_key): one upgrade fixes every binary built from it, and
+// SCC names Debian/Ubuntu packages by source while Trivy and Grype name the
+// binary.
+const MetaSourcePackage = "source_package"
+
+// osPackageTypes are the package types (Grype's artifact.type, the purl
+// type) of a distribution's packages, the ones keyed on their source.
+var osPackageTypes = map[string]bool{"apk": true, "deb": true, "rpm": true, "alpm": true}
+
 // AssetOf is the asset a finding names, for a split-assets scan: its cloud
 // resource, else its host (HostOf). "" when it names neither.
 func AssetOf(pf ParsedFinding) (identifier string, t domain.AssetType) {

@@ -39,10 +39,16 @@ type grypeReport struct {
 		Artifact               struct {
 			Name      string `json:"name"`
 			Version   string `json:"version"`
+			Type      string `json:"type"`
 			Purl      string `json:"purl"`
 			Locations []struct {
 				Path string `json:"path"`
 			} `json:"locations"`
+			// Upstreams names an OS package's source package; Grype leaves it
+			// out when the source is the package itself.
+			Upstreams []struct {
+				Name string `json:"name"`
+			} `json:"upstreams"`
 		} `json:"artifact"`
 	} `json:"matches"`
 }
@@ -112,6 +118,13 @@ func (Grype) Parse(r io.Reader) ([]ParsedFinding, error) {
 			if osName != "" {
 				f.Metadata["os"] = osName
 			}
+		}
+		if osPackageTypes[m.Artifact.Type] {
+			src := m.Artifact.Name
+			if len(m.Artifact.Upstreams) > 0 && m.Artifact.Upstreams[0].Name != "" {
+				src = m.Artifact.Upstreams[0].Name
+			}
+			f.Metadata[MetaSourcePackage] = src
 		}
 		if len(v.Fix.Versions) > 0 {
 			f.FixedVersion = v.Fix.Versions[0]

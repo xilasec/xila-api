@@ -766,13 +766,19 @@ aggregates) so cross-tool copies aren't counted twice.
 **Cross-tool dedup correlation key**: `finding.Repository.deduplicate` (both
 `Deduplicate` and the scan-scoped `DeduplicateScan` call the same unexported
 function) computes `correlation_key` with the SQL function
-`finding_correlation_key` (migration 000136), the single definition: change
+`finding_correlation_key` (migrations 000136, 000139), the single definition: change
 the formula there in a new migration (`CREATE OR REPLACE FUNCTION`, then
 backfill + re-elect as 000136 does), never inline in Go. CVE findings key on
 min CVE + package, or + location for a package-less CVE (network/DAST). The
 package part is `finding_package_key`: lowercased, and a Maven package is
 `group:artifact` from its purl, because tools disagree on the display name
-(osv-scanner/Trivy `group:artifact`, Grype/Syft just `artifact`). A
+(osv-scanner/Trivy `group:artifact`, Grype/Syft just `artifact`). An OS
+package (apk/deb/rpm/alpm purl) keys on its *source* package (migration
+000139): `finding_source_package` takes the report's `metadata.source_package`
+(Trivy's package list, Grype's upstream, SCC's Debian/Ubuntu names), else the
+one another finding on the same asset and binary package names, else the
+binary name. libssl3 and libcrypto3 are one fix (openssl); a new parser that
+knows an OS package's source sets `scanner.MetaSourcePackage`. A
 dependency advisory without a CVE (GHSA-only, MAL-, PYSEC-…; category `sca`,
 not `policy`) keys on `adv|` + advisory id + package. Any other finding with
 no CVE (SAST, secrets, IaC) keys on category + file_path + line, plus CWE when

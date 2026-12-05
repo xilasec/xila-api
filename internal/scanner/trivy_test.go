@@ -165,4 +165,13 @@ func TestTrivyImageMetadata(t *testing.T) {
 	if pip := got[4]; pip.FilePath != "Python" {
 		t.Errorf("pip location = %q, want the lang-pkgs Target unchanged", pip.FilePath)
 	}
+	// The package list names each OS package's source: libssl3 and openssl
+	// are one fix. A package it doesn't list (zlib1g here) and language
+	// packages carry none.
+	for i, want := range []string{"glibc", "openssl", "openssl", "", ""} {
+		src, _ := got[i].Metadata[MetaSourcePackage].(string)
+		if src != want {
+			t.Errorf("%s source package = %q, want %q", got[i].Package, src, want)
+		}
+	}
 }

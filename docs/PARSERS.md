@@ -38,7 +38,7 @@ determine how much the platform can do with the finding:
 | `FixedVersion` | The remediation. Include it if the tool knows it. |
 | `FilePath` / `Line` | Where a human goes to look. For DAST, use the URL the finding was proven on. Absolute paths are made relative to the upload's `source_root`; `Line` is part of the identity unless `MatchKey` is set. |
 | `MatchKey` | The tool's own stable id for the match (Semgrep/Opengrep `extra.fingerprint`, SARIF `partialFingerprints`). When set it replaces `Line` in the finding's identity, so adding code above a SAST finding doesn't close it and open a "new" one (losing its triage). Leave it empty if the tool's id embeds the line number. |
-| `Metadata` | Anything tool-specific worth keeping (commit, confidence, verification status, etc.). |
+| `Metadata` | Anything tool-specific worth keeping (commit, confidence, verification status, etc.). For an OS package, set `scanner.MetaSourcePackage` to its source package when the report names it (Trivy's package list, Grype's `upstreams`): OS findings deduplicate on the CVE plus the source package. |
 
 Extract the CVE even when it isn't the tool's primary ID. Grype reports
 `GHSA-jfh8-…` and lists `CVE-2021-44228` under `relatedVulnerabilities`. Dedup

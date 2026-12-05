@@ -62,8 +62,11 @@ func TestGCPSCC(t *testing.T) {
 		t.Errorf("log4j = %+v (cvss %v)", log4j, *log4j.CVSS)
 	}
 
+	// An RPM package gets its distro purl from the CPE; SCC names RPM
+	// packages by binary, so no source package.
 	kernel := findRule(t, fs, "CVE-2025-0002")
-	if kernel.Purl != "" || kernel.Metadata["cpe"] != "cpe:/o:redhat:enterprise_linux:9" ||
+	if kernel.Purl != "pkg:rpm/redhat/kernel-tools-libs@5.14.0-741.28.1.el9_9?distro=redhat-9" ||
+		kernel.Metadata["cpe"] != "cpe:/o:redhat:enterprise_linux:9" || kernel.Metadata[MetaSourcePackage] != nil ||
 		kernel.Metadata["remote_triage"] != string(domain.FindingRiskAccepted) {
 		t.Errorf("muted OS CVE = %+v", kernel)
 	}
@@ -71,8 +74,35 @@ func TestGCPSCC(t *testing.T) {
 	if armor := findRule(t, fs, "Increasing Deny Ratio"); armor.Category != domain.CategoryCloud || armor.Title != "Increasing Deny Ratio" {
 		t.Errorf("Cloud Armor threat = %+v", armor)
 	}
+
 	if obs := findRule(t, fs, "Defense Evasion: Organization Policy Changed"); obs.Severity != domain.SeverityInfo {
 		t.Errorf("unspecified severity = %s, want info", obs.Severity)
+	}
+}
+
+// SCC names Debian and Ubuntu packages by source, RPM and Alpine packages by
+// binary; an unknown distribution or a missing CPE gets no purl.
+func TestSCCOSPurl(t *testing.T) {
+	for _, tc := range []struct {
+		pkg      sccPackage
+		purl     string
+		bySource bool
+	}{
+		{sccPackage{PackageName: "openssl", PackageVersion: "3.0.15-1~deb12u1", CPEURI: "cpe:/o:debian:debian_linux:12"},
+			"pkg:deb/debian/openssl@3.0.15-1~deb12u1?distro=debian-12", true},
+		{sccPackage{PackageName: "openssl", PackageVersion: "3.0.2-0ubuntu1.18", CPEURI: "cpe:/o:canonical:ubuntu_linux:22.04"},
+			"pkg:deb/ubuntu/openssl@3.0.2-0ubuntu1.18?distro=ubuntu-22.04", true},
+		{sccPackage{PackageName: "openssl-libs", PackageVersion: "1:3.0.7-27.el9", CPEURI: "cpe:/o:redhat:enterprise_linux:9"},
+			"pkg:rpm/redhat/openssl-libs@1:3.0.7-27.el9?distro=redhat-9", false},
+		{sccPackage{PackageName: "musl", CPEURI: "cpe:/o:alpinelinux:alpine_linux:3.20"},
+			"pkg:apk/alpine/musl?distro=alpine-3.20", false},
+		{sccPackage{PackageName: "bash", PackageVersion: "5.2", CPEURI: "cpe:/o:google:cos:117"}, "", false},
+		{sccPackage{PackageName: "openssl", PackageVersion: "3.0.7"}, "", false},
+	} {
+		purl, bySource := sccOSPurl(tc.pkg)
+		if purl != tc.purl || bySource != tc.bySource {
+			t.Errorf("sccOSPurl(%s, %s) = %q, %v; want %q, %v", tc.pkg.PackageName, tc.pkg.CPEURI, purl, bySource, tc.purl, tc.bySource)
+		}
 	}
 }
 
@@ -108,7 +138,7 @@ func TestGCPSCCFoldsVersions(t *testing.T) {
 			`"offendingPackage":{"packageName":"go","packageType":"GO_STDLIB","packageVersion":"` + version + `"},` +
 			`"fixedPackage":{"packageName":"go","packageType":"GO_STDLIB","packageVersion":"` + fixed + `"}}}}`
 	}
-	older, newer := entry("a", "1.19.0", "1.19.13"), entry("b", "1.20.10", "1.20.14")
+	older, newer := entry("a", "1.21.0", "1.21.13"), entry("b", "1.22.4", "1.22.12")
 	var got []ParsedFinding
 	for _, doc := range []string{"[" + older + "," + newer + "]", "[" + newer + "," + older + "]"} {
 		fs, err := NewGCPSCC().Parse(strings.NewReader(doc))
@@ -119,10 +149,10 @@ func TestGCPSCCFoldsVersions(t *testing.T) {
 			t.Fatalf("got %d findings, want 1", len(fs))
 		}
 		f := fs[0]
-		if f.PackageVersion != "1.19.0" || f.FixedVersion != "1.19.13" || f.Purl != "pkg:golang/stdlib@1.19.0" {
-			t.Errorf("kept %s (fix %s, %s), want the 1.19.0 entry whole", f.PackageVersion, f.FixedVersion, f.Purl)
+		if f.PackageVersion != "1.21.0" || f.FixedVersion != "1.21.13" || f.Purl != "pkg:golang/stdlib@1.21.0" {
+			t.Errorf("kept %s (fix %s, %s), want the 1.21.0 entry whole", f.PackageVersion, f.FixedVersion, f.Purl)
 		}
-		if vs, _ := f.Metadata["package_versions"].([]string); !slices.Equal(vs, []string{"1.19.0", "1.20.10"}) {
+		if vs, _ := f.Metadata["package_versions"].([]string); !slices.Equal(vs, []string{"1.21.0", "1.22.4"}) {
 			t.Errorf("package_versions = %v", f.Metadata["package_versions"])
 		}
 		got = append(got, f)

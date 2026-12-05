@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/url"
 	"slices"
 	"strings"
 	"unicode"
@@ -146,7 +147,7 @@ func (GCPSCC) Parse(r io.Reader) ([]ParsedFinding, error) {
 }
 
 // sccFoldVersions merges SCC's one-finding-per-version reports into one
-// finding per location: a VM running binaries built by Go 1.19.0 and 1.20.10
+// finding per location: a VM running binaries built by Go 1.21.0 and 1.22.4
 // has the same stdlib CVE twice, which is one thing to fix. The entries are
 // sorted first so the one kept (its version, fix and purl together) doesn't
 // depend on the export's order, which would otherwise change the finding on
@@ -319,6 +320,13 @@ func sccFindings(f sccFinding, res sccResource) []ParsedFinding {
 		pf.Package = name
 		pf.PackageVersion = p.PackageVersion
 		pf.Purl = ecosystemPurl(eco, name, p.PackageVersion)
+		if eco == "" {
+			var bySource bool
+			pf.Purl, bySource = sccOSPurl(*p)
+			if bySource {
+				setIf(MetaSourcePackage, name)
+			}
+		}
 		setIf("package_type", p.PackageType)
 		setIf("cpe", p.CPEURI)
 		pf.Title = cve.ID + " in " + name
@@ -353,7 +361,53 @@ func sccPackageName(p sccPackage) (name, ecosystem string) {
 	case "RUST", "CARGO":
 		return p.PackageName, "cargo"
 	}
-	return p.PackageName, "" // OS packages need a distro qualifier we don't have
+	return p.PackageName, "" // an OS package: its distro comes from the CPE (sccOSPurl)
+}
+
+// sccDistros maps an OS CPE's vendor to the distribution's purl type and
+// namespace, and whether SCC names its packages by source package. It does
+// for Debian and Ubuntu (openssl, where the binaries are libssl3 and openssl)
+// and doesn't for RPM distributions (openssl-libs, built from openssl), whose
+// findings take the source from another report on the same asset.
+var sccDistros = map[string]struct {
+	typ, namespace string
+	bySource       bool
+}{
+	"debian":        {"deb", "debian", true},
+	"canonical":     {"deb", "ubuntu", true},
+	"redhat":        {"rpm", "redhat", false},
+	"centos":        {"rpm", "centos", false},
+	"rocky":         {"rpm", "rocky", false},
+	"almalinux":     {"rpm", "almalinux", false},
+	"oracle":        {"rpm", "oracle", false},
+	"amazon":        {"rpm", "amazon", false},
+	"fedoraproject": {"rpm", "fedora", false},
+	"suse":          {"rpm", "suse", false},
+	"opensuse":      {"rpm", "opensuse", false},
+	"alpinelinux":   {"apk", "alpine", false},
+}
+
+// sccOSPurl is the purl of an OS package from its CPE
+// (cpe:/o:debian:debian_linux:12 -> pkg:deb/debian/openssl@3.0.15-1?distro=debian-12),
+// and whether the package name is its source package. "" for a distribution
+// it doesn't know.
+func sccOSPurl(p sccPackage) (purl string, bySource bool) {
+	parts := strings.Split(strings.TrimPrefix(strings.ToLower(p.CPEURI), "cpe:/o:"), ":")
+	if p.PackageName == "" || !strings.HasPrefix(strings.ToLower(p.CPEURI), "cpe:/o:") || len(parts) < 2 {
+		return "", false
+	}
+	d, ok := sccDistros[parts[0]]
+	if !ok {
+		return "", false
+	}
+	purl = "pkg:" + d.typ + "/" + d.namespace + "/" + url.PathEscape(p.PackageName)
+	if p.PackageVersion != "" {
+		purl += "@" + url.PathEscape(p.PackageVersion)
+	}
+	if len(parts) > 2 && parts[2] != "" {
+		purl += "?distro=" + d.namespace + "-" + url.QueryEscape(parts[2])
+	}
+	return purl, d.bySource
 }
 
 // sccIsImage reports a container image resource (Artifact Registry /
