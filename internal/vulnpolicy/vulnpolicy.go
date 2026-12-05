@@ -673,29 +673,55 @@ func (r *Repository) MatchesByProject(ctx context.Context, projectID string) (ma
 	return out, rows.Err()
 }
 
-// UpsertMatch records (or updates) what a policy is holding on a finding.
-func (r *Repository) UpsertMatch(ctx context.Context, m Match) error {
-	_, err := r.db.Exec(ctx, `
-		INSERT INTO vuln_policy_matches (finding_id, policy_id, policy_name, applied_status, prior_status,
-		                                 applied_severity, prior_severity, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, now())
-		ON CONFLICT (finding_id) DO UPDATE SET
-			policy_id = EXCLUDED.policy_id, policy_name = EXCLUDED.policy_name,
-			applied_status = EXCLUDED.applied_status, prior_status = EXCLUDED.prior_status,
-			applied_severity = EXCLUDED.applied_severity, prior_severity = EXCLUDED.prior_severity,
-			updated_at = now()`,
-		m.FindingID, m.PolicyID, m.PolicyName, m.AppliedStatus, m.PriorStatus, m.AppliedSeverity, m.PriorSeverity)
-	if err != nil {
-		return fmt.Errorf("upsert vuln policy match: %w", err)
+// matchBatchChunk bounds one unnest(...)-based bulk write, consistent with
+// finding.SetStatusBatch / SetSeverityBatch's own chunking.
+const matchBatchChunk = 2000
+
+// UpsertMatches records (or updates) what a policy is holding on every
+// finding in ms — a few statements instead of one UpsertMatch call per
+// finding.
+func (r *Repository) UpsertMatches(ctx context.Context, ms []Match) error {
+	for start := 0; start < len(ms); start += matchBatchChunk {
+		batch := ms[start:min(start+matchBatchChunk, len(ms))]
+		findingIDs := make([]string, len(batch))
+		policyIDs := make([]string, len(batch))
+		policyNames := make([]string, len(batch))
+		appliedStatuses := make([]string, len(batch))
+		priorStatuses := make([]string, len(batch))
+		appliedSeverities := make([]string, len(batch))
+		priorSeverities := make([]string, len(batch))
+		for i, m := range batch {
+			findingIDs[i], policyIDs[i], policyNames[i] = m.FindingID, m.PolicyID, m.PolicyName
+			appliedStatuses[i], priorStatuses[i] = m.AppliedStatus, m.PriorStatus
+			appliedSeverities[i], priorSeverities[i] = m.AppliedSeverity, m.PriorSeverity
+		}
+		if _, err := r.db.Exec(ctx, `
+			INSERT INTO vuln_policy_matches (finding_id, policy_id, policy_name, applied_status, prior_status,
+			                                 applied_severity, prior_severity, updated_at)
+			SELECT f, p, n, aps, ps, asv, psv, now()
+			FROM unnest($1::uuid[], $2::uuid[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[])
+			     AS t(f, p, n, aps, ps, asv, psv)
+			ON CONFLICT (finding_id) DO UPDATE SET
+				policy_id = EXCLUDED.policy_id, policy_name = EXCLUDED.policy_name,
+				applied_status = EXCLUDED.applied_status, prior_status = EXCLUDED.prior_status,
+				applied_severity = EXCLUDED.applied_severity, prior_severity = EXCLUDED.prior_severity,
+				updated_at = EXCLUDED.updated_at`,
+			findingIDs, policyIDs, policyNames, appliedStatuses, priorStatuses, appliedSeverities, priorSeverities); err != nil {
+			return fmt.Errorf("upsert vuln policy matches: %w", err)
+		}
 	}
 	return nil
 }
 
-// DeleteMatch drops a finding's tracked match: its effect is no longer
-// policy-owned (reverted, or overturned by something else).
-func (r *Repository) DeleteMatch(ctx context.Context, findingID string) error {
-	if _, err := r.db.Exec(ctx, `DELETE FROM vuln_policy_matches WHERE finding_id = $1`, findingID); err != nil {
-		return fmt.Errorf("delete vuln policy match: %w", err)
+// DeleteMatches drops every finding in ids' tracked match (its effect is no
+// longer policy-owned: reverted, or overturned by something else), batched
+// like UpsertMatches.
+func (r *Repository) DeleteMatches(ctx context.Context, ids []string) error {
+	for start := 0; start < len(ids); start += matchBatchChunk {
+		batch := ids[start:min(start+matchBatchChunk, len(ids))]
+		if _, err := r.db.Exec(ctx, `DELETE FROM vuln_policy_matches WHERE finding_id = ANY($1)`, batch); err != nil {
+			return fmt.Errorf("delete vuln policy matches: %w", err)
+		}
 	}
 	return nil
 }
