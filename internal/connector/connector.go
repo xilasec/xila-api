@@ -48,13 +48,17 @@ const (
 	KindMicrosoftDefender Kind = "microsoft-defender"
 	KindQualys            Kind = "qualys"
 	KindTrivyOperator     Kind = "trivy-operator"
+	// KindGCPSCC pulls Security Command Center through the gcp-scc parser;
+	// its findings are scanner "gcp-scc-api", apart from uploaded exports'
+	// "gcp-scc" for the same reason as Snyk's.
+	KindGCPSCC Kind = "gcp-scc-api"
 )
 
 // Valid reports whether k is a supported remote.
 func (k Kind) Valid() bool {
 	switch k {
 	case KindDependencyTrack, KindDefectDojo, KindSnyk, KindGitHub, KindGitLab, KindWiz, KindTenable,
-		KindAWSSecurityHub, KindMicrosoftDefender, KindQualys, KindTrivyOperator:
+		KindAWSSecurityHub, KindMicrosoftDefender, KindQualys, KindTrivyOperator, KindGCPSCC:
 		return true
 	}
 	return false

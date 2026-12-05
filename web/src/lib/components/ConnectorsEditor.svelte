@@ -18,7 +18,7 @@
 	/** @typedef {import('#lib/i18n.js').MessageKey} MessageKey */
 	/** @typedef {{ key: string, label: MessageKey, hint: MessageKey }} SecretField */
 	/** @type {{ id: string, label: string, url: string, remote: MessageKey, remoteHint: MessageKey,
-	  tokenHint?: MessageKey, secrets?: [SecretField, SecretField],
+	  tokenHint?: MessageKey, secrets?: [SecretField, SecretField], tokenOptional?: boolean, tokenMultiline?: boolean,
 	  authUrl?: { label: MessageKey, hint: MessageKey, placeholder: string } }[]} */
 	const KINDS = [
 		{
@@ -117,6 +117,16 @@
 				{ key: 'username', label: 'conn.qualysUserLabel', hint: 'conn.qualysUserHint' },
 				{ key: 'password', label: 'conn.qualysPassLabel', hint: 'conn.qualysPassHint' }
 			]
+		},
+		{
+			id: 'gcp-scc-api',
+			label: 'Google Security Command Center',
+			url: 'https://securitycenter.googleapis.com',
+			remote: 'conn.sccRemoteLabel',
+			remoteHint: 'conn.sccRemoteHint',
+			tokenHint: 'conn.sccTokenHint',
+			tokenOptional: true,
+			tokenMultiline: true
 		},
 		{
 			id: 'trivy-operator',
@@ -386,15 +396,28 @@
 							/>
 						</Field>
 					{:else}
-						<Field label={$t('conn.fieldToken')} required={tokenRequired} hint={$t('conn.tokenHintSuffix', { hint: $t(kind.tokenHint ?? 'conn.dtTokenHint') })}>
-							<input
-								bind:value={form.token}
-								type="password"
-								autocomplete="new-password"
-								required={tokenRequired}
-								placeholder={current?.has_token ? $t('it.storedKeep') : ''}
-								class="input input-bordered input-sm"
-							/>
+						<Field
+							label={$t('conn.fieldToken')}
+							required={tokenRequired && !kind.tokenOptional}
+							hint={$t('conn.tokenHintSuffix', { hint: $t(kind.tokenHint ?? 'conn.dtTokenHint') })}
+						>
+							{#if kind.tokenMultiline}
+								<textarea
+									bind:value={form.token}
+									required={tokenRequired && !kind.tokenOptional}
+									placeholder={current?.has_token ? $t('it.storedKeep') : ''}
+									class="textarea textarea-bordered font-mono text-xs h-24"
+								></textarea>
+							{:else}
+								<input
+									bind:value={form.token}
+									type="password"
+									autocomplete="new-password"
+									required={tokenRequired}
+									placeholder={current?.has_token ? $t('it.storedKeep') : ''}
+									class="input input-bordered input-sm"
+								/>
+							{/if}
 						</Field>
 					{/if}
 					<Field label={$t('conn.fieldImportVersion')} hint={$t('conn.importVersionHint')}>

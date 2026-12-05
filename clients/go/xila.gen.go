@@ -931,6 +931,7 @@ const (
 	ConnectorKindAwsSecurityHub    ConnectorKind = "aws-security-hub"
 	ConnectorKindDefectdojo        ConnectorKind = "defectdojo"
 	ConnectorKindDependencyTrack   ConnectorKind = "dependency-track"
+	ConnectorKindGcpSccApi         ConnectorKind = "gcp-scc-api"
 	ConnectorKindGithub            ConnectorKind = "github"
 	ConnectorKindGitlab            ConnectorKind = "gitlab"
 	ConnectorKindMicrosoftDefender ConnectorKind = "microsoft-defender"
@@ -949,6 +950,8 @@ func (e ConnectorKind) Valid() bool {
 	case ConnectorKindDefectdojo:
 		return true
 	case ConnectorKindDependencyTrack:
+		return true
+	case ConnectorKindGcpSccApi:
 		return true
 	case ConnectorKindGithub:
 		return true
@@ -976,6 +979,7 @@ const (
 	ConnectorInputKindAwsSecurityHub    ConnectorInputKind = "aws-security-hub"
 	ConnectorInputKindDefectdojo        ConnectorInputKind = "defectdojo"
 	ConnectorInputKindDependencyTrack   ConnectorInputKind = "dependency-track"
+	ConnectorInputKindGcpSccApi         ConnectorInputKind = "gcp-scc-api"
 	ConnectorInputKindGithub            ConnectorInputKind = "github"
 	ConnectorInputKindGitlab            ConnectorInputKind = "gitlab"
 	ConnectorInputKindMicrosoftDefender ConnectorInputKind = "microsoft-defender"
@@ -994,6 +998,8 @@ func (e ConnectorInputKind) Valid() bool {
 	case ConnectorInputKindDefectdojo:
 		return true
 	case ConnectorInputKindDependencyTrack:
+		return true
+	case ConnectorInputKindGcpSccApi:
 		return true
 	case ConnectorInputKindGithub:
 		return true
@@ -6164,7 +6170,7 @@ type Connector struct {
 	Name          *string             `json:"name,omitempty"`
 	ProjectId     *openapi_types.UUID `json:"project_id,omitempty"`
 
-	// RemoteProject Dependency-Track project UUID; DefectDojo product id (42) or engagement id (engagement:42); Snyk org id, optionally ":<project id>"; GitHub "owner/repo" or "org:<org>"; GitLab project path ("group/project"); comma-separated Wiz project UUIDs (empty = every project); or a Tenable "category=value" asset tag filter (empty = the whole instance).
+	// RemoteProject Dependency-Track project UUID; DefectDojo product id (42) or engagement id (engagement:42); Snyk org id, optionally ":<project id>"; GitHub "owner/repo" or "org:<org>"; GitLab project path ("group/project"); comma-separated Wiz project UUIDs (empty = every project); a Tenable "category=value" asset tag filter (empty = the whole instance); or, for gcp-scc-api, the Security Command Center scope ("organizations/<id>", "folders/<id>" or "projects/<project id>").
 	RemoteProject *string    `json:"remote_project,omitempty"`
 	UpdatedAt     *time.Time `json:"updated_at,omitempty"`
 
@@ -6187,7 +6193,7 @@ type ConnectorInput struct {
 	Name          *string             `json:"name,omitempty"`
 	RemoteProject string              `json:"remote_project"`
 
-	// Token Required when creating, or when changing base_url or auth_url; omit to keep the stored token. The remote's API token for every kind except wiz and tenable, whose two secrets are sealed together as one JSON object: {"client_id":"...","client_secret":"..."} for wiz, {"access_key":"...","secret_key":"..."} for tenable.
+	// Token Required when creating, or when changing base_url or auth_url; omit to keep the stored token. The remote's API token for every kind except wiz and tenable, whose two secrets are sealed together as one JSON object: {"client_id":"...","client_secret":"..."} for wiz, {"access_key":"...","secret_key":"..."} for tenable. For gcp-scc-api, a Google Cloud service account key (JSON, type service_account), or empty to use the server's own Application Default Credentials (workload identity); other credential file types are refused.
 	Token   *string `json:"token,omitempty"`
 	Version *string `json:"version,omitempty"`
 }
