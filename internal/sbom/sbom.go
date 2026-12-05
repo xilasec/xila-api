@@ -229,10 +229,17 @@ const (
 // would keep the component "vulnerable" forever. Remediated *scanner* findings
 // (Trivy…) still count: they are the only record that an old release shipped them.
 // An archived finding doesn't count: it is out of every view.
+//
+// The purl branch turns an empty component purl into NULL (NULLIF) instead
+// of guarding with "the component has a purl": the two mean the same, but the
+// planner probes the purl index with the component's purl before it applies
+// a guard, and an empty purl (most of a container image's components:
+// binaries, files) matches every purl-less finding of the instance. NULL
+// matches nothing, at once.
 var findingOnComponentSQL = `f.project_id = c.project_id AND` + archive.Finding("f") + `
 	  AND f.status <> 'false_positive' AND f.category <> 'license' AND f.scanner <> 'policy'
 	  AND NOT (f.scanner = 'osv' AND f.status = 'remediated')
-	  AND ((c.purl <> '' AND f.purl = c.purl)
+	  AND (f.purl = NULLIF(c.purl, '')
 	    OR (f.package_name <> '' AND lower(f.package_name) = lower(c.name) AND f.package_version = c.version))`
 
 // Repository provides access to the sboms and sbom_components tables.

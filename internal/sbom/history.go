@@ -265,7 +265,7 @@ func (r *Repository) VulnerabilityTimeline(ctx context.Context, vulnID string, p
 			SELECT c.sbom_id, c.name || '@' || c.version
 			FROM findings f
 			JOIN sbom_components c ON c.project_id = f.project_id
-			 AND ((c.purl <> '' AND f.purl = c.purl)
+			 AND (f.purl = NULLIF(c.purl, '')
 			   OR (f.package_name <> '' AND lower(f.package_name) = lower(c.name) AND f.package_version = c.version))
 			WHERE (f.rule_id = $1 OR $1 = ANY(f.cve))
 			  AND f.status <> 'false_positive' AND f.category <> 'license' AND f.scanner <> 'policy'
