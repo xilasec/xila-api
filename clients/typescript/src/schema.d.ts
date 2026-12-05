@@ -9473,7 +9473,7 @@ export interface components {
             connector?: components["schemas"]["Connector"];
             /** Format: uuid */
             scan_id?: string;
-            /** @description Findings the remote reported (for gke-workloads: workloads read; such a pull records no scan). */
+            /** @description Findings recorded in the connector's project. For a cloud router, its share after routing: findings routed to their owning projects are counted in those projects' scans. For gke-workloads, the workloads read (such a pull records no scan). */
             imported?: number;
             /** @description Findings this pull created. */
             new?: number;

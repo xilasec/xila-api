@@ -12067,7 +12067,7 @@ components:
       properties:
         connector: { $ref: "#/components/schemas/Connector" }
         scan_id: { type: string, format: uuid }
-        imported: { type: integer, description: "Findings the remote reported (for gke-workloads: workloads read; such a pull records no scan)." }
+        imported: { type: integer, description: "Findings recorded in the connector's project. For a cloud router, its share after routing: findings routed to their owning projects are counted in those projects' scans. For gke-workloads, the workloads read (such a pull records no scan)." }
         new: { type: integer, description: Findings this pull created. }
         closed: { type: integer, description: Findings auto-closed because the remote no longer reports them. }
         summary: { type: object, additionalProperties: { type: integer }, description: Imported findings per severity. }

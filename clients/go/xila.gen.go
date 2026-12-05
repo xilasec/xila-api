@@ -6219,7 +6219,7 @@ type ConnectorPullResult struct {
 	Closed    *int       `json:"closed,omitempty"`
 	Connector *Connector `json:"connector,omitempty"`
 
-	// Imported Findings the remote reported (for gke-workloads: workloads read; such a pull records no scan).
+	// Imported Findings recorded in the connector's project. For a cloud router, its share after routing: findings routed to their owning projects are counted in those projects' scans. For gke-workloads, the workloads read (such a pull records no scan).
 	Imported *int `json:"imported,omitempty"`
 
 	// New Findings this pull created.
