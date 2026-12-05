@@ -59,6 +59,7 @@ import (
 	"github.com/xilasec/xila-api/internal/notify"
 	"github.com/xilasec/xila-api/internal/oidc"
 	"github.com/xilasec/xila-api/internal/org"
+	"github.com/xilasec/xila-api/internal/ownership"
 	"github.com/xilasec/xila-api/internal/pkgmeta"
 	"github.com/xilasec/xila-api/internal/policy"
 	"github.com/xilasec/xila-api/internal/portfolio"
@@ -147,6 +148,7 @@ type Handlers struct {
 	PkgMeta         *pkgmeta.Handler
 	Component       *component.Handler
 	CloudRouting    *cloudroute.Handler
+	Ownership       *ownership.Handler
 	License         *license.Handler
 	LicenseOverride *license.OverrideHandler
 	Policy          *policy.Handler
@@ -383,6 +385,7 @@ func New(cfg config.Config, h Handlers) *Server {
 	h.PkgMeta.Register(secured)
 	h.Component.Register(secured)
 	h.CloudRouting.Register(secured)
+	h.Ownership.Register(secured)
 	h.SSO.Register(secured)
 	if h.Enrichment != nil {
 		h.Enrichment.Register(secured)

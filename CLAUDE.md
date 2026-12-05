@@ -974,6 +974,22 @@ and `internal/server/smoke_test.go` (missing smoke wiring causes a nil panic in 
   Routing is admin-only (`authz`: `.../cloud-routing`), and routes never cross
   orgs (`cloud_routes_same_org` trigger). Never resolve two candidate owners
   by order: an ambiguous resource stays in the router.
+- Repository ownership (`internal/ownership`): a project's repository is
+  `repo_key(repo_url)` (SQL function, generated `projects.repo_key`; never
+  normalize URLs in Go). Signals (`ownership.Signal`: CI context from
+  `scans.repo_url`, the OCI source label from `ReportIdentity.Source`,
+  provenance) pick an owner by `Strongest` (ci > provenance > label: labels
+  are inherited from base images). `scan.Service.fileWithOwner` runs before
+  the image asset is resolved: `FileImage` moves the uploading project's copy
+  (`Repository.Move`: asset id kept so fingerprints stay valid; findings,
+  versions default-to-default; acceptances left, remediation memberships
+  dropped, a `project` finding event each; both projects regrouped) and the
+  scan is re-filed there (`scans.Retarget`, `routed_from`). Rules: never move
+  out of a repository project, never override `owner_source = 'manual'`, only
+  move into a project that declared the repository (unique in the org). When
+  the owner already has its own asset for the image the copy is superseded
+  (findings archived, keys dropped), never merged: an asset-scoped
+  fingerprint can't be recomputed.
 - Deployments (`internal/deploy`): the `gke-workloads` connector (an
   `InventoryClient`: a pull records no scan) reads pods/services/ingresses
   from Cloud Asset Inventory (`connector.workloadsFrom`, pure and tested) and

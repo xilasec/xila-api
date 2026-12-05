@@ -60,6 +60,7 @@ import (
 	"github.com/xilasec/xila-api/internal/observability"
 	"github.com/xilasec/xila-api/internal/oidc"
 	"github.com/xilasec/xila-api/internal/org"
+	"github.com/xilasec/xila-api/internal/ownership"
 	"github.com/xilasec/xila-api/internal/pgtest"
 	"github.com/xilasec/xila-api/internal/pkgmeta"
 	"github.com/xilasec/xila-api/internal/policy"
@@ -265,11 +266,12 @@ func newTestAppOn(t *testing.T, pool *pgxpool.Pool, opts ...func(*config.Config)
 	enrichSvc := enrichment.NewService(findingRepo, fakeExploit{},
 		[]enrichment.KEVCatalog{fakeExploit{}}, enrichment.NewKEVRepository(pool), notifySvc).WithCRA(craSvc).
 		WithEPSSCache(enrichment.NewEPSSRepository(pool))
+	ownershipSvc := ownership.NewService(ownership.NewRepository(pool), findingRepo)
 	ingestSvc := scan.NewService(scanRepo, findingRepo, projectRepo, parsers, notifySvc,
 		[]scan.Applier{correlation.NewReacher(findingRepo, findingRepo), enrichSvc, exploitSvc, vexSvc, vulnPolicySvc, carrySvc, triageSvc, computedSvc, assetSvc,
 			connector.NewRemoteTriage(connectorRepo, findingRepo).WithApproval(cfg.RiskAcceptanceRequiresApproval),
 			enrichment.NewNVD(findingRepo, nil)}, scanRepo).WithFollowUps(remediationSvc).WithSkipUnchanged(true).WithAssets(assetRepo).WithRouting(cloudroute.NewRepository(pool)).
-		WithCustomParsers(customParserSvc).WithGate(gateEval)
+		WithOwnership(ownershipSvc).WithCustomParsers(customParserSvc).WithGate(gateEval)
 	// Advisory sources without network: the local OSV mirror + private advisories.
 	osvMirrorRepo := vulnmatch.NewOSVRepository(pool)
 	advisoryRepo := vulnmatch.NewAdvisoryRepository(pool, "")
@@ -401,6 +403,7 @@ func newTestAppOn(t *testing.T, pool *pgxpool.Pool, opts ...func(*config.Config)
 		PkgMeta:      pkgmeta.NewHandler(pkgmetaRepo, pkgmetaSvc).WithPrivateRegistries(pkgmeta.NewPrivateRegistries(pool, trackerCipher, pkgmeta.RegistryConfig{})),
 		Component:    component.NewHandler(componentSvc),
 		CloudRouting: cloudroute.NewHandler(cloudroute.NewRepository(pool)),
+		Ownership:    ownership.NewHandler(ownershipSvc, membershipRepo),
 		License:      license.NewHandler(licenseGroups),
 		LicenseOverride: license.NewOverrideHandler(licenseOverrideRepo,
 			license.NewReapplier(sbomRepo, loadLicenseOverrides)).WithPolicyReevaluation(policySvc),

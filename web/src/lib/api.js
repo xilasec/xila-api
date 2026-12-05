@@ -1080,6 +1080,8 @@ export const api = {
 		request('GET', `/assets/${assetId}/findings`, { query: filters }),
 	// Every asset the caller can see (relation targets may be in other projects).
 	listAllAssets: () => request('GET', '/assets').then((d) => d.assets ?? []),
+	/** @param {string} assetId @param {string} projectId */
+	moveAsset: (assetId, projectId) => request('POST', `/assets/${assetId}/owner`, { body: { project_id: projectId } }),
 	/** @param {string} assetId @param {{ exposure: string, reason?: string }} data */
 	setAssetExposure: (assetId, data) => request('PUT', `/assets/${assetId}/exposure`, { body: data }),
 	/** @param {string} assetId */

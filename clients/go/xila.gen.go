@@ -308,6 +308,33 @@ func (e AssetExposureSource) Valid() bool {
 	}
 }
 
+// Defines values for AssetOwnerSource.
+const (
+	AssetOwnerSourceCi         AssetOwnerSource = "ci"
+	AssetOwnerSourceEmpty      AssetOwnerSource = ""
+	AssetOwnerSourceLabel      AssetOwnerSource = "label"
+	AssetOwnerSourceManual     AssetOwnerSource = "manual"
+	AssetOwnerSourceProvenance AssetOwnerSource = "provenance"
+)
+
+// Valid indicates whether the value is a known member of the AssetOwnerSource enum.
+func (e AssetOwnerSource) Valid() bool {
+	switch e {
+	case AssetOwnerSourceCi:
+		return true
+	case AssetOwnerSourceEmpty:
+		return true
+	case AssetOwnerSourceLabel:
+		return true
+	case AssetOwnerSourceManual:
+		return true
+	case AssetOwnerSourceProvenance:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AssetRefExposure.
 const (
 	AssetRefExposureInternal    AssetRefExposure = "internal"
@@ -1327,9 +1354,12 @@ const (
 	FindingEventKindComment     FindingEventKind = "comment"
 	FindingEventKindCreated     FindingEventKind = "created"
 	FindingEventKindCustomField FindingEventKind = "custom_field"
+	FindingEventKindDuplicate   FindingEventKind = "duplicate"
+	FindingEventKindProject     FindingEventKind = "project"
 	FindingEventKindSeverity    FindingEventKind = "severity"
 	FindingEventKindStatus      FindingEventKind = "status"
 	FindingEventKindTags        FindingEventKind = "tags"
+	FindingEventKindVex         FindingEventKind = "vex"
 )
 
 // Valid indicates whether the value is a known member of the FindingEventKind enum.
@@ -1347,11 +1377,17 @@ func (e FindingEventKind) Valid() bool {
 		return true
 	case FindingEventKindCustomField:
 		return true
+	case FindingEventKindDuplicate:
+		return true
+	case FindingEventKindProject:
+		return true
 	case FindingEventKindSeverity:
 		return true
 	case FindingEventKindStatus:
 		return true
 	case FindingEventKindTags:
+		return true
+	case FindingEventKindVex:
 		return true
 	default:
 		return false
@@ -5558,7 +5594,16 @@ type Asset struct {
 	Identifier        *string              `json:"identifier,omitempty"`
 	Name              *string              `json:"name,omitempty"`
 	OpenBySeverity    *map[string]int      `json:"open_by_severity,omitempty"`
-	ProjectId         *openapi_types.UUID  `json:"project_id,omitempty"`
+	OwnerChangedAt    *time.Time           `json:"owner_changed_at,omitempty"`
+	OwnerEvidence     *string              `json:"owner_evidence,omitempty"`
+
+	// OwnerSource Why the asset is in its project: the CI of the project's repository
+	// scanned it (ci), its org.opencontainers.image.source label names the
+	// repository (label), its build provenance does (provenance), or a
+	// person moved it (manual, which automation never overrides). Empty:
+	// where it was first seen.
+	OwnerSource *AssetOwnerSource   `json:"owner_source,omitempty"`
+	ProjectId   *openapi_types.UUID `json:"project_id,omitempty"`
 
 	// RiskScore Same weighted formula as the project risk score (severity weight x
 	// count, scaled by the project's business criticality), scoped to this
@@ -5577,6 +5622,13 @@ type AssetExposure string
 
 // AssetExposureSource `manual` (set by a person; inference never overwrites it) or `inferred` from scanner evidence.
 type AssetExposureSource string
+
+// AssetOwnerSource Why the asset is in its project: the CI of the project's repository
+// scanned it (ci), its org.opencontainers.image.source label names the
+// repository (label), its build provenance does (provenance), or a
+// person moved it (manual, which automation never overrides). Empty:
+// where it was first seen.
+type AssetOwnerSource string
 
 // AssetRef defines model for AssetRef.
 type AssetRef struct {
@@ -6745,7 +6797,7 @@ type FindingEvent struct {
 	// Field For `custom_field`: the field's key. `from`/`to` are its values (a user field shows the email).
 	Field *string `json:"field,omitempty"`
 
-	// From For `assessment`: the requested change, e.g. `status → false_positive`.
+	// From For `assessment`: the requested change, e.g. `status → false_positive`. For `project`: the project the finding moved from (with its asset).
 	From *string           `json:"from,omitempty"`
 	Id   *int              `json:"id,omitempty"`
 	Kind *FindingEventKind `json:"kind,omitempty"`
@@ -8978,7 +9030,10 @@ type Scan struct {
 	Id         *openapi_types.UUID `json:"id,omitempty"`
 	ProjectId  *openapi_types.UUID `json:"project_id,omitempty"`
 
-	// RoutedFrom The router project that filed this scan here, as its share of an organization-wide cloud export (see Cloud routing).
+	// RepoUrl The repository the uploading CI job said it runs in.
+	RepoUrl *string `json:"repo_url,omitempty"`
+
+	// RoutedFrom The project that filed this scan here, as a router's share of an organization-wide cloud export (see Cloud routing) or as an upload of an image another project owns (see Repository ownership).
 	RoutedFrom *openapi_types.UUID `json:"routed_from,omitempty"`
 	Scanner    *string             `json:"scanner,omitempty"`
 
@@ -9800,6 +9855,9 @@ type ScanUploadFormat string
 // ScanUploadRelease defines model for ScanUploadRelease.
 type ScanUploadRelease = string
 
+// ScanUploadRepoURL defines model for ScanUploadRepoURL.
+type ScanUploadRepoURL = string
+
 // ScanUploadScanner Example: trivy
 type ScanUploadScanner = string
 
@@ -10052,6 +10110,11 @@ type ListAssetFindingsParams struct {
 	// Limit Page size (max 200).
 	Limit  *Limit  `form:"limit,omitempty" json:"limit,omitempty"`
 	Offset *Offset `form:"offset,omitempty" json:"offset,omitempty"`
+}
+
+// MoveAssetJSONBody defines parameters for MoveAsset.
+type MoveAssetJSONBody struct {
+	ProjectId openapi_types.UUID `json:"project_id"`
 }
 
 // CreateAssetRelationJSONBody defines parameters for CreateAssetRelation.
@@ -11729,6 +11792,15 @@ type CreateProjectScanParams struct {
 	// a finding keeps its identity, and its triage, when the checkout moves
 	// to another directory or runner. `xila upload` sends it by default.
 	SourceRoot *ScanUploadSourceRoot `form:"source_root,omitempty" json:"source_root,omitempty"`
+
+	// RepoUrl The repository the uploading CI job runs in (`xila upload` sends it
+	// from the CI environment, credentials stripped). A source scan (no
+	// image, no asset) sets its project's repository when the project has
+	// none and no other project of the organization has it. An image scan
+	// says the image is built from that repository: the project of the
+	// organization with that repository owns the image (see Repository
+	// ownership), and the scan is filed there.
+	RepoUrl *ScanUploadRepoURL `form:"repo_url,omitempty" json:"repo_url,omitempty"`
 }
 
 // CreateProjectScanParamsFormat defines parameters for CreateProjectScan.
@@ -12070,6 +12142,15 @@ type CreateScanByProjectNameParams struct {
 	// a finding keeps its identity, and its triage, when the checkout moves
 	// to another directory or runner. `xila upload` sends it by default.
 	SourceRoot *ScanUploadSourceRoot `form:"source_root,omitempty" json:"source_root,omitempty"`
+
+	// RepoUrl The repository the uploading CI job runs in (`xila upload` sends it
+	// from the CI environment, credentials stripped). A source scan (no
+	// image, no asset) sets its project's repository when the project has
+	// none and no other project of the organization has it. An image scan
+	// says the image is built from that repository: the project of the
+	// organization with that repository owns the image (see Repository
+	// ownership), and the scan is filed there.
+	RepoUrl *ScanUploadRepoURL `form:"repo_url,omitempty" json:"repo_url,omitempty"`
 }
 
 // CreateScanByProjectNameParamsFormat defines parameters for CreateScanByProjectName.
@@ -12282,6 +12363,9 @@ type UpdateAssetCustomJSONRequestBody = CustomValues
 
 // PutAssetExposureJSONRequestBody defines body for PutAssetExposure for application/json ContentType.
 type PutAssetExposureJSONRequestBody PutAssetExposureJSONBody
+
+// MoveAssetJSONRequestBody defines body for MoveAsset for application/json ContentType.
+type MoveAssetJSONRequestBody MoveAssetJSONBody
 
 // CreateAssetRelationJSONRequestBody defines body for CreateAssetRelation for application/json ContentType.
 type CreateAssetRelationJSONRequestBody CreateAssetRelationJSONBody
@@ -13209,6 +13293,36 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /assets/{assetID}/findings (the `ListAssetFindings` operationId).
 	ListAssetFindings(ctx context.Context, assetID AssetID, params *ListAssetFindingsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// MoveAssetWithBody Move an asset to another project
+	//
+	// Files the asset in another project of its organization by hand, with
+	// its findings, their comments and history (each records the move).
+	// Findings on the default version land on the target's default version,
+	// others on its version of the same name. Risk acceptances stay with the
+	// project that decided them: an accepted finding reopens. Automation
+	// never moves the asset again. Needs editor on both projects; a target
+	// that already has its own asset for the image is refused.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /assets/{assetID}/owner (the `MoveAsset` operationId).
+	MoveAssetWithBody(ctx context.Context, assetID openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// MoveAsset Move an asset to another project
+	//
+	// Files the asset in another project of its organization by hand, with
+	// its findings, their comments and history (each records the move).
+	// Findings on the default version land on the target's default version,
+	// others on its version of the same name. Risk acceptances stay with the
+	// project that decided them: an accepted finding reopens. Automation
+	// never moves the asset again. Needs editor on both projects; a target
+	// that already has its own asset for the image is refused.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /assets/{assetID}/owner (the `MoveAsset` operationId).
+	MoveAsset(ctx context.Context, assetID openapi_types.UUID, body MoveAssetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListAssetRelations Relationships of an asset
 	//
@@ -19989,6 +20103,56 @@ func (c *Client) PutAssetExposure(ctx context.Context, assetID AssetID, body Put
 // Corresponds with GET /assets/{assetID}/findings (the `ListAssetFindings` operationId).
 func (c *Client) ListAssetFindings(ctx context.Context, assetID AssetID, params *ListAssetFindingsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListAssetFindingsRequest(c.Server, assetID, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// MoveAssetWithBody Move an asset to another project
+//
+// Files the asset in another project of its organization by hand, with
+// its findings, their comments and history (each records the move).
+// Findings on the default version land on the target's default version,
+// others on its version of the same name. Risk acceptances stay with the
+// project that decided them: an accepted finding reopens. Automation
+// never moves the asset again. Needs editor on both projects; a target
+// that already has its own asset for the image is refused.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /assets/{assetID}/owner (the `MoveAsset` operationId).
+func (c *Client) MoveAssetWithBody(ctx context.Context, assetID openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewMoveAssetRequestWithBody(c.Server, assetID, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// MoveAsset Move an asset to another project
+//
+// Files the asset in another project of its organization by hand, with
+// its findings, their comments and history (each records the move).
+// Findings on the default version land on the target's default version,
+// others on its version of the same name. Risk acceptances stay with the
+// project that decided them: an accepted finding reopens. Automation
+// never moves the asset again. Needs editor on both projects; a target
+// that already has its own asset for the image is refused.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /assets/{assetID}/owner (the `MoveAsset` operationId).
+func (c *Client) MoveAsset(ctx context.Context, assetID openapi_types.UUID, body MoveAssetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewMoveAssetRequest(c.Server, assetID, body)
 	if err != nil {
 		return nil, err
 	}
@@ -33679,6 +33843,53 @@ func NewListAssetFindingsRequest(server string, assetID AssetID, params *ListAss
 	if err != nil {
 		return nil, err
 	}
+
+	return req, nil
+}
+
+// NewMoveAssetRequest calls the generic MoveAsset builder with application/json body
+func NewMoveAssetRequest(server string, assetID openapi_types.UUID, body MoveAssetJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewMoveAssetRequestWithBody(server, assetID, "application/json", bodyReader)
+}
+
+// NewMoveAssetRequestWithBody constructs an http.Request for the MoveAsset method, with any body, and a specified content type
+func NewMoveAssetRequestWithBody(server string, assetID openapi_types.UUID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "assetID", assetID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/assets/%s/owner", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -49563,6 +49774,18 @@ func NewCreateProjectScanRequestWithBody(server string, projectID ProjectID, par
 
 		}
 
+		if params.RepoUrl != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "repo_url", *params.RepoUrl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
 		if encoded := queryValues.Encode(); encoded != "" {
 			rawQueryFragments = append(rawQueryFragments, encoded)
 		}
@@ -53350,6 +53573,18 @@ func NewCreateScanByProjectNameRequestWithBody(server string, params *CreateScan
 		if params.SourceRoot != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "source_root", *params.SourceRoot, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.RepoUrl != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "repo_url", *params.RepoUrl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
 				return nil, err
 			} else {
 				for _, qp := range strings.Split(queryFrag, "&") {
@@ -57887,6 +58122,36 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /assets/{assetID}/findings (the `ListAssetFindings` operationId).
 	ListAssetFindingsWithResponse(ctx context.Context, assetID AssetID, params *ListAssetFindingsParams, reqEditors ...RequestEditorFn) (*ListAssetFindingsResponse, error)
+
+	// MoveAssetWithBodyWithResponse Move an asset to another project
+	//
+	// Files the asset in another project of its organization by hand, with
+	// its findings, their comments and history (each records the move).
+	// Findings on the default version land on the target's default version,
+	// others on its version of the same name. Risk acceptances stay with the
+	// project that decided them: an accepted finding reopens. Automation
+	// never moves the asset again. Needs editor on both projects; a target
+	// that already has its own asset for the image is refused.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /assets/{assetID}/owner (the `MoveAsset` operationId).
+	MoveAssetWithBodyWithResponse(ctx context.Context, assetID openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*MoveAssetResponse, error)
+
+	// MoveAssetWithResponse Move an asset to another project
+	//
+	// Files the asset in another project of its organization by hand, with
+	// its findings, their comments and history (each records the move).
+	// Findings on the default version land on the target's default version,
+	// others on its version of the same name. Risk acceptances stay with the
+	// project that decided them: an accepted finding reopens. Automation
+	// never moves the asset again. Needs editor on both projects; a target
+	// that already has its own asset for the image is refused.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /assets/{assetID}/owner (the `MoveAsset` operationId).
+	MoveAssetWithResponse(ctx context.Context, assetID openapi_types.UUID, body MoveAssetJSONRequestBody, reqEditors ...RequestEditorFn) (*MoveAssetResponse, error)
 
 	// ListAssetRelationsWithResponse Relationships of an asset
 	//
@@ -66005,6 +66270,87 @@ func (r ListAssetFindingsResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r ListAssetFindingsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type MoveAssetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *struct {
+		// Findings Findings moved.
+		Findings   *int                `json:"findings,omitempty"`
+		From       *openapi_types.UUID `json:"from,omitempty"`
+		Superseded *bool               `json:"superseded,omitempty"`
+		To         *openapi_types.UUID `json:"to,omitempty"`
+	}
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *Error
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Error
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *Error
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *Error
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r MoveAssetResponse) GetJSON200() *struct {
+	// Findings Findings moved.
+	Findings   *int                `json:"findings,omitempty"`
+	From       *openapi_types.UUID `json:"from,omitempty"`
+	Superseded *bool               `json:"superseded,omitempty"`
+	To         *openapi_types.UUID `json:"to,omitempty"`
+} {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r MoveAssetResponse) GetJSON400() *Error {
+	return r.JSON400
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r MoveAssetResponse) GetJSON403() *Error {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r MoveAssetResponse) GetJSON404() *Error {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r MoveAssetResponse) GetJSON409() *Error {
+	return r.JSON409
+}
+
+// GetBody returns the raw response body bytes
+func (r MoveAssetResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r MoveAssetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r MoveAssetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r MoveAssetResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -91892,6 +92238,48 @@ func (c *ClientWithResponses) ListAssetFindingsWithResponse(ctx context.Context,
 	return ParseListAssetFindingsResponse(rsp)
 }
 
+// MoveAssetWithBodyWithResponse Move an asset to another project
+//
+// Files the asset in another project of its organization by hand, with
+// its findings, their comments and history (each records the move).
+// Findings on the default version land on the target's default version,
+// others on its version of the same name. Risk acceptances stay with the
+// project that decided them: an accepted finding reopens. Automation
+// never moves the asset again. Needs editor on both projects; a target
+// that already has its own asset for the image is refused.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /assets/{assetID}/owner (the `MoveAsset` operationId).
+func (c *ClientWithResponses) MoveAssetWithBodyWithResponse(ctx context.Context, assetID openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*MoveAssetResponse, error) {
+	rsp, err := c.MoveAssetWithBody(ctx, assetID, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseMoveAssetResponse(rsp)
+}
+
+// MoveAssetWithResponse Move an asset to another project
+//
+// Files the asset in another project of its organization by hand, with
+// its findings, their comments and history (each records the move).
+// Findings on the default version land on the target's default version,
+// others on its version of the same name. Risk acceptances stay with the
+// project that decided them: an accepted finding reopens. Automation
+// never moves the asset again. Needs editor on both projects; a target
+// that already has its own asset for the image is refused.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /assets/{assetID}/owner (the `MoveAsset` operationId).
+func (c *ClientWithResponses) MoveAssetWithResponse(ctx context.Context, assetID openapi_types.UUID, body MoveAssetJSONRequestBody, reqEditors ...RequestEditorFn) (*MoveAssetResponse, error) {
+	rsp, err := c.MoveAsset(ctx, assetID, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseMoveAssetResponse(rsp)
+}
+
 // ListAssetRelationsWithResponse Relationships of an asset
 //
 // Every edge touching the asset whose other end the caller can see.
@@ -103416,6 +103804,66 @@ func ParseListAssetFindingsResponse(rsp *http.Response) (*ListAssetFindingsRespo
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseMoveAssetResponse parses an HTTP response from a MoveAssetWithResponse call
+func ParseMoveAssetResponse(rsp *http.Response) (*MoveAssetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &MoveAssetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest struct {
+			// Findings Findings moved.
+			Findings   *int                `json:"findings,omitempty"`
+			From       *openapi_types.UUID `json:"from,omitempty"`
+			Superseded *bool               `json:"superseded,omitempty"`
+			To         *openapi_types.UUID `json:"to,omitempty"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Error
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
 
 	}
 

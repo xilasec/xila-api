@@ -57,9 +57,11 @@ func TestUploadThenGatePass(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0 (stderr: %s)", code, errw.String())
 	}
-	// It hit both the scans and gate endpoints with the token.
+	// It hit both the scans and gate endpoints with the token. Query parameters
+	// are sorted, and a CI runner adds its own (repo_url, source_root), so the
+	// scanner is checked on its own.
 	joined := strings.Join(*seen, "\n")
-	if !strings.Contains(joined, "/scans?scanner=trivy") || !strings.Contains(joined, "/gate") {
+	if !strings.Contains(joined, "/projects/p1/scans?") || !strings.Contains(joined, "scanner=trivy") || !strings.Contains(joined, "/gate") {
 		t.Errorf("requests = %v, want scans+gate", *seen)
 	}
 	if !strings.Contains(joined, "auth=Bearer xila_test") {
