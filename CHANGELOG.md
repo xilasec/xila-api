@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.2.0](https://github.com/xilasec/xila-api/compare/v0.1.1...v0.2.0) (2026-12-05)
+
+
+### Features
+
+* a repository project owns the images built from it ([#75](https://github.com/xilasec/xila-api/issues/75)) ([1708ba7](https://github.com/xilasec/xila-api/commit/1708ba75cbea63d7693bafcd7d98126b28e9d235))
+* built-in policy that suppresses kernel-header CVEs by default ([#60](https://github.com/xilasec/xila-api/issues/60)) ([f0ddf71](https://github.com/xilasec/xila-api/commit/f0ddf7138727e9c41e81bf436221fecc5b4945cf))
+* deduplicate OS package findings by source package ([#62](https://github.com/xilasec/xila-api/issues/62)) ([4d0ea2d](https://github.com/xilasec/xila-api/commit/4d0ea2d94e37766df8fe09058b96aebdd5511077))
+* file images with their repository from build provenance ([#76](https://github.com/xilasec/xila-api/issues/76)) ([6b7cd8d](https://github.com/xilasec/xila-api/commit/6b7cd8d456894b9d942f4ec03ae0e2055426351d))
+* file SBOM-derived findings on the image they describe ([#68](https://github.com/xilasec/xila-api/issues/68)) ([8c04a2d](https://github.com/xilasec/xila-api/commit/8c04a2d6cbf30b6f9147113a2ec4bcf53717230a))
+* GKE workloads connector ties running image builds to scanned images ([#67](https://github.com/xilasec/xila-api/issues/67)) ([86f579e](https://github.com/xilasec/xila-api/commit/86f579e6517963ca8a1d4ab1f4e2544251dc189e))
+* resolve assets by identity, so registry reports land on the image CI scanned ([#63](https://github.com/xilasec/xila-api/issues/63)) ([a1f7d40](https://github.com/xilasec/xila-api/commit/a1f7d40af29e2046ecaedc610223eba8eac5c13b))
+* route an organization-wide cloud export to the projects owning its resources ([#65](https://github.com/xilasec/xila-api/issues/65)) ([fc757da](https://github.com/xilasec/xila-api/commit/fc757da4637f821fc8c0f936f465f389cbbf12b7))
+* Security Command Center connector ([#66](https://github.com/xilasec/xila-api/issues/66)) ([90f9086](https://github.com/xilasec/xila-api/commit/90f90867fbe5edc95700a725e28691dab4526f11))
+* show where each fix applies, and let truncated names be read in full ([#74](https://github.com/xilasec/xila-api/issues/74)) ([3faed5a](https://github.com/xilasec/xila-api/commit/3faed5a711f7287ae37365a48dfb72331ed704c2))
+
+
+### Bug fixes
+
+* battle-test findings, per-image findings, gcp-scc parser and capped upload decompression ([#59](https://github.com/xilasec/xila-api/issues/59)) ([2bb2b03](https://github.com/xilasec/xila-api/commit/2bb2b0345260fa98a70cb3783fcc33bf693069f6))
+* **test:** compare the fastest of three rounds in the skip-unchanged timing test ([#57](https://github.com/xilasec/xila-api/issues/57)) ([6e7e095](https://github.com/xilasec/xila-api/commit/6e7e0957461e36237215891010ecd931222c45d9))
+* **web:** show & instead of &amp; in two labels ([#77](https://github.com/xilasec/xila-api/issues/77)) ([fb0a1b3](https://github.com/xilasec/xila-api/commit/fb0a1b37a73f67d255d07d00f322529ba2bfff06))
+
+
+### Performance
+
+* **finding:** elect dedup primaries with window functions ([#64](https://github.com/xilasec/xila-api/issues/64)) ([f73cc17](https://github.com/xilasec/xila-api/commit/f73cc17a6e1223b6ebcfe6254417945b9ba45282))
+* **sbom:** don't probe findings by an empty component purl ([#73](https://github.com/xilasec/xila-api/issues/73)) ([491d281](https://github.com/xilasec/xila-api/commit/491d281b6bfe6c20b780f98d66123e3da3a56656))
+* **vulnpolicy:** batch policy writes ([#61](https://github.com/xilasec/xila-api/issues/61)) ([e6aebb1](https://github.com/xilasec/xila-api/commit/e6aebb1de3fff24a3bfec7ea84d25c3871860647))
+
 ## [0.1.1](https://github.com/xilasec/xila-api/compare/v0.1.0...v0.1.1) (2026-11-28)
 
 
