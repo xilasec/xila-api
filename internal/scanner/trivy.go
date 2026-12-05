@@ -41,11 +41,19 @@ type trivyReport struct {
 		Vulnerabilities   []trivyVulnerability `json:"Vulnerabilities"`
 		Misconfigurations []trivyMisconfig     `json:"Misconfigurations"`
 		Secrets           []trivySecret        `json:"Secrets"`
+		// Packages lists the target's packages (JSON output includes it by
+		// default; older releases needed --list-all-pkgs). It is the one place
+		// Trivy names an OS package's source package (vulnerabilities don't).
+		Packages []struct {
+			ID      string `json:"ID"`
+			SrcName string `json:"SrcName"`
+		} `json:"Packages"`
 	} `json:"Results"`
 }
 
 type trivyVulnerability struct {
 	VulnerabilityID  string   `json:"VulnerabilityID"`
+	PkgID            string   `json:"PkgID"`
 	PkgName          string   `json:"PkgName"`
 	InstalledVersion string   `json:"InstalledVersion"`
 	FixedVersion     string   `json:"FixedVersion"`
@@ -111,10 +119,22 @@ func (Trivy) Parse(r io.Reader) ([]ParsedFinding, error) {
 		if res.Class == "os-pkgs" && res.Type != "" {
 			location = res.Type
 		}
+		var source map[string]string // OS package id -> its source package
+		if res.Class == "os-pkgs" {
+			source = make(map[string]string, len(res.Packages))
+			for _, p := range res.Packages {
+				if p.ID != "" && p.SrcName != "" {
+					source[p.ID] = p.SrcName
+				}
+			}
+		}
 		for _, v := range res.Vulnerabilities {
 			md := map[string]any{"pkg_type": res.Type}
 			if location != res.Target {
 				md["target"] = res.Target
+			}
+			if src := source[v.PkgID]; src != "" {
+				md[MetaSourcePackage] = src
 			}
 			if image != "" {
 				md["image"] = image
