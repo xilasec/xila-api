@@ -43,6 +43,9 @@ type RootCause struct {
 	// lists them, in the order first seen.
 	Projects   int      `json:"projects"`
 	ProjectIDs []string `json:"project_ids"`
+	// Locations are where the change applies in every affected project
+	// (Change.Locations, each with its project).
+	Locations []Location `json:"locations"`
 	// What it closes, summed over every affected project.
 	Findings        int                     `json:"findings"`
 	BySeverity      map[domain.Severity]int `json:"by_severity"`
@@ -87,6 +90,10 @@ func RootCauses(changes []Change, live map[RootCauseLive]bool) []RootCause {
 		}
 		rc.Projects++
 		rc.ProjectIDs = append(rc.ProjectIDs, c.ProjectID)
+		for _, l := range c.Locations {
+			l.ProjectID, l.ProjectName, l.RepoURL = c.ProjectID, c.ProjectName, c.RepoURL
+			rc.Locations = append(rc.Locations, l)
+		}
 		rc.Findings += c.Closes
 		for sev, n := range c.BySeverity {
 			rc.BySeverity[sev] += n
@@ -105,7 +112,9 @@ func RootCauses(changes []Change, live map[RootCauseLive]bool) []RootCause {
 	}
 	out := make([]RootCause, 0, len(order))
 	for _, k := range order {
-		out = append(out, *groups[k])
+		rc := groups[k]
+		sortLocations(rc.Locations)
+		out = append(out, *rc)
 	}
 	slices.SortStableFunc(out, func(a, b RootCause) int {
 		if d := cmp.Compare(b.PriorityRemoved, a.PriorityRemoved); d != 0 {

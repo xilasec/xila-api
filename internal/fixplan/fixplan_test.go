@@ -144,3 +144,49 @@ func TestChangesGroupsEveryKind(t *testing.T) {
 }
 
 func must(cs []Change, _ NoFix) []Change { return cs }
+
+// A change says where it applies: the same package version in two images and
+// a repository manifest is one upgrade with three locations, most findings
+// first, each image with the workloads running it. Root causes keep each
+// location's project.
+func TestChangeLocations(t *testing.T) {
+	const purl = "pkg:golang/golang.org/x/net@v0.20.0"
+	img := func(id, asset, file, cve string, running ...string) finding.FixCandidate {
+		return finding.FixCandidate{ID: id, ProjectID: "p1", ProjectName: "api", RepoURL: "https://github.com/acme/api",
+			Severity: domain.SeverityHigh, Priority: 5, PackageName: "golang.org/x/net", PackageVersion: "v0.20.0",
+			FixedVersion: "0.23.0", Purl: purl, FilePath: file, AssetID: asset, AssetType: "container_image",
+			Asset: "us-east1-docker.pkg.dev/acme-prod/apps/" + asset, RunningIn: running, RuleID: cve}
+	}
+	cands := []finding.FixCandidate{
+		img("f1", "api", "usr/local/bin/api", "CVE-2023-45288", "gke:acme-prod/us-central1/main/shop/Deployment/api"),
+		img("f2", "api", "usr/local/bin/api", "CVE-2023-44487", "gke:acme-prod/us-central1/main/shop/Deployment/api"),
+		img("f3", "worker", "usr/local/bin/worker", "CVE-2023-45288"),
+		{ID: "f4", ProjectID: "p1", ProjectName: "api", RepoURL: "https://github.com/acme/api", Severity: domain.SeverityHigh,
+			Priority: 5, PackageName: "golang.org/x/net", PackageVersion: "v0.20.0", FixedVersion: "0.23.0", Purl: purl, FilePath: "go.mod"},
+	}
+	cs := must(Changes(cands, Options{}))
+	if len(cs) != 1 {
+		t.Fatalf("changes = %+v, want one upgrade", cs)
+	}
+	c := cs[0]
+	if c.RepoURL != "https://github.com/acme/api" || len(c.Locations) != 3 {
+		t.Fatalf("change repo %q, locations %+v; want the repo and 3 locations", c.RepoURL, c.Locations)
+	}
+	first := c.Locations[0]
+	if first.AssetID != "api" || first.FilePath != "usr/local/bin/api" || first.Findings != 2 ||
+		len(first.RunningIn) != 1 || first.AssetType != "container_image" {
+		t.Errorf("first location = %+v, want the api image (2 findings, running in one workload)", first)
+	}
+	repo := c.Locations[1]
+	if repo.AssetID != "" || repo.FilePath != "go.mod" || repo.Findings != 1 {
+		t.Errorf("second location = %+v, want the repository's go.mod (sorted by asset name, empty first)", repo)
+	}
+	if fixes, _ := Plan(cands); len(fixes) != 1 || len(fixes[0].Locations) != 3 || fixes[0].RepoURL == "" {
+		t.Errorf("fix plan = %+v, want the locations and repo carried", fixes)
+	}
+	rcs := RootCauses(cs, nil)
+	if len(rcs) != 1 || len(rcs[0].Locations) != 3 || rcs[0].Locations[0].ProjectName != "api" ||
+		rcs[0].Locations[0].RepoURL == "" {
+		t.Errorf("root cause locations = %+v, want each with its project", rcs)
+	}
+}

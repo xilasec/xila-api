@@ -5869,6 +5869,31 @@ type Capability string
 // Category `cloud` is CSPM, `kubernetes` is KSPM.
 type Category string
 
+// ChangeLocation One place a change applies: an asset (an image, a host, a cloud
+// resource; none for the project itself, such as its repository) and the
+// file there (a manifest, or the scanner's target inside an image), with
+// the findings the change closes in it.
+type ChangeLocation struct {
+	// Asset The asset's identifier (an image repository
+	Asset *string `json:"asset,omitempty"`
+
+	// AssetId Absent for the project itself.
+	AssetId   *openapi_types.UUID `json:"asset_id,omitempty"`
+	AssetType *AssetType          `json:"asset_type,omitempty"`
+	FilePath  *string             `json:"file_path,omitempty"`
+	Findings  *int                `json:"findings,omitempty"`
+
+	// ProjectId Set on root causes
+	ProjectId   *openapi_types.UUID `json:"project_id,omitempty"`
+	ProjectName *string             `json:"project_name,omitempty"`
+
+	// RepoUrl The location's project repository (root causes).
+	RepoUrl *string `json:"repo_url,omitempty"`
+
+	// RunningIn The workloads running the asset (an image a cluster runs), by asset identifier.
+	RunningIn *[]string `json:"running_in,omitempty"`
+}
+
 // Channel defines model for Channel.
 type Channel struct {
 	CreatedAt *time.Time `json:"created_at,omitempty"`
@@ -6793,13 +6818,17 @@ type FixPlan struct {
 		FindingIds      *[]openapi_types.UUID `json:"finding_ids,omitempty"`
 		Installed       *string               `json:"installed,omitempty"`
 		Kev             *int                  `json:"kev,omitempty"`
+		Locations       *[]ChangeLocation     `json:"locations,omitempty"`
 		MaxEpss         *float32              `json:"max_epss,omitempty"`
 		Package         *string               `json:"package,omitempty"`
 		PriorityRemoved *float32              `json:"priority_removed,omitempty"`
 		ProjectId       *openapi_types.UUID   `json:"project_id,omitempty"`
 		ProjectName     *string               `json:"project_name,omitempty"`
 		Purl            *string               `json:"purl,omitempty"`
-		UpgradeTo       *string               `json:"upgrade_to,omitempty"`
+
+		// RepoUrl The project's repository.
+		RepoUrl   *string `json:"repo_url,omitempty"`
+		UpgradeTo *string `json:"upgrade_to,omitempty"`
 	} `json:"fixes,omitempty"`
 	NoFix *struct {
 		BySeverity *map[string]int `json:"by_severity,omitempty"`
@@ -8087,8 +8116,11 @@ type RemediationChange struct {
 	Kev        *int                  `json:"kev,omitempty"`
 
 	// Key Identifies the change within the project and kind.
-	Key             *string             `json:"key,omitempty"`
-	Kind            *RemediationKind    `json:"kind,omitempty"`
+	Key  *string          `json:"key,omitempty"`
+	Kind *RemediationKind `json:"kind,omitempty"`
+
+	// Locations Where the change applies
+	Locations       *[]ChangeLocation   `json:"locations,omitempty"`
 	MaxEpss         *float32            `json:"max_epss,omitempty"`
 	MaxSeverity     *Severity           `json:"max_severity,omitempty"`
 	Os              *string             `json:"os,omitempty"`
@@ -8097,8 +8129,11 @@ type RemediationChange struct {
 	ProjectId       *openapi_types.UUID `json:"project_id,omitempty"`
 	ProjectName     *string             `json:"project_name,omitempty"`
 	Purl            *string             `json:"purl,omitempty"`
-	Resource        *string             `json:"resource,omitempty"`
-	RuleId          *string             `json:"rule_id,omitempty"`
+
+	// RepoUrl The project's repository.
+	RepoUrl  *string `json:"repo_url,omitempty"`
+	Resource *string `json:"resource,omitempty"`
+	RuleId   *string `json:"rule_id,omitempty"`
 
 	// Target The version to upgrade to (package_upgrade).
 	Target *string `json:"target,omitempty"`
@@ -8322,8 +8357,11 @@ type RootCause struct {
 	Kev       *int    `json:"kev,omitempty"`
 
 	// Key Identifies the change within the kind
-	Key             *string               `json:"key,omitempty"`
-	Kind            *RemediationKind      `json:"kind,omitempty"`
+	Key  *string          `json:"key,omitempty"`
+	Kind *RemediationKind `json:"kind,omitempty"`
+
+	// Locations Where the change applies in every affected project.
+	Locations       *[]ChangeLocation     `json:"locations,omitempty"`
 	MaxEpss         *float32              `json:"max_epss,omitempty"`
 	MaxSeverity     *Severity             `json:"max_severity,omitempty"`
 	Os              *string               `json:"os,omitempty"`
@@ -8359,8 +8397,11 @@ type RootCauseDetail struct {
 	Kev       *int    `json:"kev,omitempty"`
 
 	// Key Identifies the change within the kind
-	Key             *string               `json:"key,omitempty"`
-	Kind            *RemediationKind      `json:"kind,omitempty"`
+	Key  *string          `json:"key,omitempty"`
+	Kind *RemediationKind `json:"kind,omitempty"`
+
+	// Locations Where the change applies in every affected project.
+	Locations       *[]ChangeLocation     `json:"locations,omitempty"`
 	MaxEpss         *float32              `json:"max_epss,omitempty"`
 	MaxSeverity     *Severity             `json:"max_severity,omitempty"`
 	Os              *string               `json:"os,omitempty"`

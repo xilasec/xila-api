@@ -8,6 +8,7 @@
 	import Badge from '#lib/components/Badge.svelte';
 	import State from '#lib/components/State.svelte';
 	import Pagination from '#lib/components/Pagination.svelte';
+	import Locations from '#lib/components/Locations.svelte';
 
 	/** @type {{ projectId?: string }} */
 	let { projectId = '' } = $props();
@@ -85,7 +86,7 @@
 			<thead>
 				<tr>
 					{#if !projectId}<th>{$t('findings.colProject')}</th>{/if}
-					<th>{$t('finding.package')}</th><th>{$t('fixplan.colUpgrade')}</th><th>{$t('fixplan.colCloses')}</th><th class="text-right">{$t('fixplan.colPriorityRemoved')}</th><th>{$t('fixplan.colExploit')}</th>
+					<th>{$t('finding.package')}</th><th>{$t('fixplan.colWhere')}</th><th>{$t('fixplan.colUpgrade')}</th><th>{$t('fixplan.colCloses')}</th><th class="text-right">{$t('fixplan.colPriorityRemoved')}</th><th>{$t('fixplan.colExploit')}</th>
 				</tr>
 			</thead>
 			<tbody>
@@ -97,6 +98,7 @@
 							{#if f.direct === true}<span class="badge badge-outline badge-xs ml-1">{$t('finding.direct')}</span>{:else if f.direct === false}<span class="badge badge-ghost badge-xs ml-1">{$t('finding.transitive')}</span>{/if}
 							{#if f.ecosystem}<span class="text-xs text-base-content/40 ml-1">{f.ecosystem}</span>{/if}
 						</td>
+						<td><Locations locations={f.locations ?? []} repoUrl={f.repo_url} compact /></td>
 						<td class="font-mono text-xs whitespace-nowrap">{f.installed} → <span class="text-success font-semibold">{f.upgrade_to}</span></td>
 						<td class="text-xs whitespace-nowrap">
 							{$t('triage.findingsCount', { count: f.closes })}
@@ -110,7 +112,11 @@
 					</tr>
 					{#if open === key(f)}
 						<tr>
-							<td colspan={projectId ? 5 : 6} class="bg-base-200/50">
+							<td colspan={projectId ? 6 : 7} class="bg-base-200/50">
+								{#if f.locations?.length}
+									<h4 class="text-xs font-semibold mb-1">{$t('fixplan.whereTitle')}</h4>
+									<div class="mb-3"><Locations locations={f.locations} repoUrl={f.repo_url} /></div>
+								{/if}
 								{#if rowFindings.length === 0}<span class="loading loading-spinner loading-xs"></span>{/if}
 								<ul class="text-sm space-y-1">
 									{#each rowFindings as rf (rf.id)}

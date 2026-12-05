@@ -4,6 +4,7 @@
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
+	import { installFullText } from '#lib/fulltext.js';
 	import { token, toast, me, loadMe, features, loadFeatures, isOn } from '#lib/stores.js';
 	import { api } from '#lib/api.js';
 	import CommandPalette from '#lib/components/CommandPalette.svelte';
@@ -41,11 +42,13 @@
 	let sourceURL = $state('https://github.com/xilasec/xila-api');
 
 	onMount(() => {
+		const uninstallFullText = installFullText();
 		theme = localStorage.getItem('xila_theme') ?? 'winter';
 		document.documentElement.setAttribute('data-theme', theme);
 		api.authConfig().then((c) => {
 			if (typeof c?.source_url === 'string' && /^https?:\/\//.test(c.source_url)) sourceURL = c.source_url;
 		}, () => {});
+		return uninstallFullText;
 	});
 
 	function toggleTheme() {

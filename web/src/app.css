@@ -9,6 +9,16 @@ html {
 	scroll-behavior: smooth;
 }
 
+/* A truncated name scrolls sideways under the pointer (or keyboard focus), so
+   it can be read in full; lib/fulltext.js also puts it in the tooltip.
+   Unlayered, so it wins over Tailwind's .truncate utility. */
+.truncate:hover,
+.truncate:focus-visible {
+	overflow-x: auto;
+	text-overflow: clip;
+	scrollbar-width: thin;
+}
+
 /* daisyUI 4 class names still used across the pages; v5 dropped them, which
    left labels at body size and form groups unstacked. Same meaning as v4. */
 @layer components {
