@@ -934,6 +934,7 @@ const (
 	ConnectorKindGcpSccApi         ConnectorKind = "gcp-scc-api"
 	ConnectorKindGithub            ConnectorKind = "github"
 	ConnectorKindGitlab            ConnectorKind = "gitlab"
+	ConnectorKindGkeWorkloads      ConnectorKind = "gke-workloads"
 	ConnectorKindMicrosoftDefender ConnectorKind = "microsoft-defender"
 	ConnectorKindQualys            ConnectorKind = "qualys"
 	ConnectorKindSnykApi           ConnectorKind = "snyk-api"
@@ -956,6 +957,8 @@ func (e ConnectorKind) Valid() bool {
 	case ConnectorKindGithub:
 		return true
 	case ConnectorKindGitlab:
+		return true
+	case ConnectorKindGkeWorkloads:
 		return true
 	case ConnectorKindMicrosoftDefender:
 		return true
@@ -982,6 +985,7 @@ const (
 	ConnectorInputKindGcpSccApi         ConnectorInputKind = "gcp-scc-api"
 	ConnectorInputKindGithub            ConnectorInputKind = "github"
 	ConnectorInputKindGitlab            ConnectorInputKind = "gitlab"
+	ConnectorInputKindGkeWorkloads      ConnectorInputKind = "gke-workloads"
 	ConnectorInputKindMicrosoftDefender ConnectorInputKind = "microsoft-defender"
 	ConnectorInputKindQualys            ConnectorInputKind = "qualys"
 	ConnectorInputKindSnykApi           ConnectorInputKind = "snyk-api"
@@ -1004,6 +1008,8 @@ func (e ConnectorInputKind) Valid() bool {
 	case ConnectorInputKindGithub:
 		return true
 	case ConnectorInputKindGitlab:
+		return true
+	case ConnectorInputKindGkeWorkloads:
 		return true
 	case ConnectorInputKindMicrosoftDefender:
 		return true
@@ -5529,7 +5535,13 @@ type Asset struct {
 	CurrentDigests *[]string `json:"current_digests,omitempty"`
 
 	// Custom Custom-field values by key — text, a number, a `YYYY-MM-DD` date, an enum option or a user id. Unset fields are absent.
-	Custom *CustomValues `json:"custom,omitempty"`
+	Custom     *CustomValues `json:"custom,omitempty"`
+	DeployedAt *time.Time    `json:"deployed_at,omitempty"`
+
+	// DeployedDigests The builds of the image running in a cluster, as the last
+	// gke-workloads pull that saw them reported; they count for a
+	// registry's report like current_digests.
+	DeployedDigests *[]string `json:"deployed_digests,omitempty"`
 
 	// Exposure Where the asset can be reached from; null = unknown, which never
 	// discounts. Multiplies the priority of the asset's findings
@@ -6170,7 +6182,7 @@ type Connector struct {
 	Name          *string             `json:"name,omitempty"`
 	ProjectId     *openapi_types.UUID `json:"project_id,omitempty"`
 
-	// RemoteProject Dependency-Track project UUID; DefectDojo product id (42) or engagement id (engagement:42); Snyk org id, optionally ":<project id>"; GitHub "owner/repo" or "org:<org>"; GitLab project path ("group/project"); comma-separated Wiz project UUIDs (empty = every project); a Tenable "category=value" asset tag filter (empty = the whole instance); or, for gcp-scc-api, the Security Command Center scope ("organizations/<id>", "folders/<id>" or "projects/<project id>").
+	// RemoteProject Dependency-Track project UUID; DefectDojo product id (42) or engagement id (engagement:42); Snyk org id, optionally ":<project id>"; GitHub "owner/repo" or "org:<org>"; GitLab project path ("group/project"); comma-separated Wiz project UUIDs (empty = every project); a Tenable "category=value" asset tag filter (empty = the whole instance); or, for gcp-scc-api and gke-workloads, the Google Cloud scope ("organizations/<id>", "folders/<id>" or "projects/<project id>").
 	RemoteProject *string    `json:"remote_project,omitempty"`
 	UpdatedAt     *time.Time `json:"updated_at,omitempty"`
 
@@ -6193,7 +6205,7 @@ type ConnectorInput struct {
 	Name          *string             `json:"name,omitempty"`
 	RemoteProject string              `json:"remote_project"`
 
-	// Token Required when creating, or when changing base_url or auth_url; omit to keep the stored token. The remote's API token for every kind except wiz and tenable, whose two secrets are sealed together as one JSON object: {"client_id":"...","client_secret":"..."} for wiz, {"access_key":"...","secret_key":"..."} for tenable. For gcp-scc-api, a Google Cloud service account key (JSON, type service_account), or empty to use the server's own Application Default Credentials (workload identity); other credential file types are refused.
+	// Token Required when creating, or when changing base_url or auth_url; omit to keep the stored token. The remote's API token for every kind except wiz and tenable, whose two secrets are sealed together as one JSON object: {"client_id":"...","client_secret":"..."} for wiz, {"access_key":"...","secret_key":"..."} for tenable. For gcp-scc-api and gke-workloads, a Google Cloud service account key (JSON, type service_account), or empty to use the server's own Application Default Credentials (workload identity); other credential file types are refused.
 	Token   *string `json:"token,omitempty"`
 	Version *string `json:"version,omitempty"`
 }
@@ -6207,7 +6219,7 @@ type ConnectorPullResult struct {
 	Closed    *int       `json:"closed,omitempty"`
 	Connector *Connector `json:"connector,omitempty"`
 
-	// Imported Findings recorded in the connector's project. For a cloud router, its share after routing: findings routed to their owning projects are counted in those projects' scans.
+	// Imported Findings recorded in the connector's project. For a cloud router, its share after routing: findings routed to their owning projects are counted in those projects' scans. For gke-workloads, the workloads read (such a pull records no scan).
 	Imported *int `json:"imported,omitempty"`
 
 	// New Findings this pull created.

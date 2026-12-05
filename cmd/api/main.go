@@ -40,6 +40,7 @@ import (
 	"github.com/xilasec/xila-api/internal/customparser"
 	"github.com/xilasec/xila-api/internal/database"
 	"github.com/xilasec/xila-api/internal/demo"
+	"github.com/xilasec/xila-api/internal/deploy"
 	"github.com/xilasec/xila-api/internal/engagement"
 	"github.com/xilasec/xila-api/internal/enrichment"
 	"github.com/xilasec/xila-api/internal/evidence"
@@ -424,7 +425,8 @@ func run() error {
 	workerPool := scan.NewWorkerPool(scanRepo, ingestSvc, cfg.Ingest.PollInterval, cfg.Ingest.MaxAttempts)
 	queueMon := scan.NewQueueMonitor(scanRepo, cfg.Ingest.QueueSampleInterval, cfg.Ingest.MaxQueueDepth).
 		WithLiveSettings(scanRepo, workerPool, cfg.Ingest.Workers)
-	connectorSvc := connector.NewService(connectorRepo, ingestSvc, trackerCipher)
+	connectorSvc := connector.NewService(connectorRepo, ingestSvc, trackerCipher).
+		WithInventory(deploy.NewService(db, assetRepo, findingRepo))
 	// Component policies: evaluated on every SBOM upload (the sbom post-ingest
 	// hook), after each policy change, and on POLICY_EVAL_INTERVAL.
 	licenseGroups := license.NewGroups(db)

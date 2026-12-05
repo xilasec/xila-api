@@ -39,11 +39,17 @@ const (
 // sccParent is an organization, folder or project, as SCC names them.
 var sccParent = regexp.MustCompile(`^(organizations|folders)/[0-9]+$|^projects/[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
 
+// googleAuth signs Google Cloud API calls: with a service account key, or
+// the server's own Application Default Credentials.
+type googleAuth struct {
+	keyJSON string // a service account key; "" = Application Default Credentials
+	hc      *http.Client
+}
+
 type gcpSCC struct {
+	googleAuth
 	base     string
 	parent   string
-	keyJSON  string // a service account key; "" = Application Default Credentials
-	hc       *http.Client
 	pageSize int
 }
 
@@ -73,7 +79,7 @@ func parseGCPCredentials(token string) error {
 // credentials returns the token source, the key's, else the server's own,
 // and the project API calls are billed to ("" = the credentials' own). The
 // key's token exchange goes through the connector's (netguard) client.
-func (g *gcpSCC) credentials(ctx context.Context) (oauth2.TokenSource, string, error) {
+func (g googleAuth) credentials(ctx context.Context) (oauth2.TokenSource, string, error) {
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, g.hc)
 	if g.keyJSON == "" {
 		creds, err := google.FindDefaultCredentials(ctx, sccScope)
@@ -110,7 +116,7 @@ func quotaProject(credsJSON []byte) string {
 
 // headers authenticates a call: the bearer token, and the quota project
 // when the credentials name one.
-func (g *gcpSCC) headers(ctx context.Context) (map[string]string, error) {
+func (g googleAuth) headers(ctx context.Context) (map[string]string, error) {
 	ts, quota, err := g.credentials(ctx)
 	if err != nil {
 		return nil, err

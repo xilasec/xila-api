@@ -1046,6 +1046,24 @@ credentials (`gcloud auth application-default login`), API calls bill to the
 credentials file's quota project, or `GOOGLE_CLOUD_QUOTA_PROJECT`; Google
 refuses them without one.
 
+GKE workloads (`gke-workloads`, same scope and credentials; the identity needs
+Cloud Asset Viewer) records no findings: it reads every pod, service and
+ingress of the scope's clusters from Cloud Asset Inventory and ties the image
+builds that run to the images the organization's projects scan (by digest,
+else repository). Each image gets its running builds (`deployed_digests`,
+which count for a registry's report like the latest scanned build), a
+`kubernetes` asset per workload it runs in (`deployed_as`; a workload is its
+long-lived controller: a Deployment, StatefulSet, DaemonSet or CronJob, while
+a custom controller's pods, such as CI runners made per job, count as one
+workload per namespace), and the
+workloads' exposure: a LoadBalancer service or an ingress makes it
+`internet`, any other service `internal` (inference only raises, and never
+overrides an exposure set by hand), which re-ranks the image's findings. A
+build no longer running is cleared by the next pull of the connector that saw
+it, and the workload assets that pull created are removed once their workload
+is gone, unless something else holds them (findings, scans, a relation a
+person made).
+
 Auto-triage rules (noise reduction): persistent rules (*conditions → action*)
 that run automatically on every ingest and across the existing backlog, so
 the same triage decision doesn't have to be made twice. Conditions (all AND-ed, any

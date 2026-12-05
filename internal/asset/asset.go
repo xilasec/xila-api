@@ -43,9 +43,13 @@ type Asset struct {
 	Custom map[string]any `json:"custom"`
 	// CurrentDigests are the digests of the image build its latest image
 	// scan saw; a registry's report counts only for these builds.
-	CurrentDigests []string  `json:"current_digests"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	CurrentDigests []string `json:"current_digests"`
+	// DeployedDigests are the builds of the image a cluster runs
+	// (internal/deploy); they count for a registry's report too.
+	DeployedDigests []string   `json:"deployed_digests"`
+	DeployedAt      *time.Time `json:"deployed_at"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
 	// RiskScore, TotalOpen and OpenBySeverity are the asset's open, non-duplicate,
 	// default-version findings: same weighted formula as the project risk score
 	// (severity weight × count, scaled by the project's business criticality),
@@ -73,12 +77,12 @@ func NewRepository(db *pgxpool.Pool) *Repository {
 }
 
 const assetColumns = `id, project_id, type, name, identifier, metadata,
-	exposure, exposure_source, exposure_reason, exposure_updated_at, custom, current_digests, created_at, updated_at`
+	exposure, exposure_source, exposure_reason, exposure_updated_at, custom, current_digests, deployed_digests, deployed_at, created_at, updated_at`
 
 func scanAsset(row pgx.Row) (Asset, error) {
 	var a Asset
 	err := row.Scan(&a.ID, &a.ProjectID, &a.Type, &a.Name, &a.Identifier, &a.Metadata,
-		&a.Exposure, &a.ExposureSource, &a.ExposureReason, &a.ExposureUpdatedAt, &a.Custom, &a.CurrentDigests, &a.CreatedAt, &a.UpdatedAt)
+		&a.Exposure, &a.ExposureSource, &a.ExposureReason, &a.ExposureUpdatedAt, &a.Custom, &a.CurrentDigests, &a.DeployedDigests, &a.DeployedAt, &a.CreatedAt, &a.UpdatedAt)
 	return a, err
 }
 

@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/xilasec/xila-api/internal/deploy"
 	"github.com/xilasec/xila-api/internal/domain"
 	"github.com/xilasec/xila-api/internal/finding"
 	"github.com/xilasec/xila-api/internal/netguard"
@@ -54,7 +55,7 @@ func validateToken(kind Kind, token string) error {
 	case KindTrivyOperator:
 		_, err := parseTrivyCredentials(token)
 		return err
-	case KindGCPSCC:
+	case KindGCPSCC, KindGKEWorkloads:
 		return parseGCPCredentials(token)
 	}
 	return nil
@@ -67,7 +68,8 @@ func validateToken(kind Kind, token string) error {
 // no server (c.BaseURL == "") uses its pod's own in-cluster service account
 // instead of a stored bearer token.
 func tokenOptional(c Connector) bool {
-	return c.Kind == KindAWSSecurityHub || c.Kind == KindGCPSCC || (c.Kind == KindTrivyOperator && c.BaseURL == "")
+	return c.Kind == KindAWSSecurityHub || c.Kind == KindGCPSCC || c.Kind == KindGKEWorkloads ||
+		(c.Kind == KindTrivyOperator && c.BaseURL == "")
 }
 
 // Store is the persistence the service needs (implemented by *Repository).
@@ -93,12 +95,26 @@ type Applier interface {
 	Ingest(ctx context.Context, req scan.IngestRequest, raw io.Reader) (scan.Scan, error)
 }
 
+// InventoryApplier records an inventory pull (implemented by
+// *deploy.Service).
+type InventoryApplier interface {
+	Apply(ctx context.Context, connectorID, projectID string, workloads []deploy.Workload) (deploy.Result, error)
+}
+
 // Service manages connectors and runs pulls.
 type Service struct {
-	store  Store
-	apply  Applier
-	cipher *secretbox.Keyring
-	hc     *http.Client
+	store     Store
+	apply     Applier
+	inventory InventoryApplier // optional: without it inventory pulls fail
+	cipher    *secretbox.Keyring
+	hc        *http.Client
+}
+
+// WithInventory lets inventory connectors (gke-workloads) record what they
+// read.
+func (s *Service) WithInventory(a InventoryApplier) *Service {
+	s.inventory = a
+	return s
 }
 
 // NewService constructs a Service. cipher may be unconfigured (no
@@ -175,7 +191,7 @@ func (in Input) Normalize(projectID string) (Connector, error) {
 	}
 	if !c.Kind.Valid() {
 		return Connector{}, invalid("kind must be one of dependency-track, defectdojo, snyk-api, github, gitlab, wiz, tenable, " +
-			"aws-security-hub, microsoft-defender, qualys, trivy-operator, gcp-scc-api")
+			"aws-security-hub, microsoft-defender, qualys, trivy-operator, gcp-scc-api, gke-workloads")
 	}
 	if len(c.Name) > 100 {
 		return Connector{}, invalid("name must be at most 100 characters")
@@ -214,6 +230,8 @@ func (in Input) Normalize(projectID string) (Connector, error) {
 		baseURL = ""
 	case c.Kind == KindGCPSCC && strings.TrimSpace(in.BaseURL) == "":
 		baseURL = sccDefaultBase
+	case c.Kind == KindGKEWorkloads && strings.TrimSpace(in.BaseURL) == "":
+		baseURL = caiDefaultBase
 	default:
 		var err error
 		if baseURL, err = validateURL("base_url", in.BaseURL); err != nil {
@@ -286,8 +304,8 @@ func (in Input) Normalize(projectID string) (Connector, error) {
 		// remote_project is an optional free-form asset filter; nothing to validate.
 	case KindTrivyOperator:
 		// remote_project is an optional namespace filter; nothing to validate.
-	case KindGCPSCC:
-		c.BaseURL = strings.TrimSuffix(c.BaseURL, "/v2")
+	case KindGCPSCC, KindGKEWorkloads:
+		c.BaseURL = strings.TrimSuffix(strings.TrimSuffix(c.BaseURL, "/v2"), "/v1")
 		if !sccParent.MatchString(c.RemoteProject) {
 			return Connector{}, invalid(`remote_project must be "organizations/<id>", "folders/<id>" or "projects/<project id>"`)
 		}
@@ -468,6 +486,22 @@ func (s *Service) pull(ctx context.Context, c Connector) (PullResult, error) {
 		for _, n := range sc.Summary {
 			imported += n
 		}
+	case InventoryClient:
+		if s.inventory == nil {
+			return fail(fmt.Errorf("connector kind %q needs the deployment inventory, which isn't configured", c.Kind))
+		}
+		ws, err := cl.FetchInventory(ctx)
+		if err != nil {
+			return fail(err)
+		}
+		if _, err := s.inventory.Apply(ctx, c.ID, c.ProjectID, ws); err != nil {
+			return fail(fmt.Errorf("apply inventory: %w", err))
+		}
+		updated, err := s.store.RecordSuccess(ctx, c.ID, "", len(ws))
+		if err != nil {
+			return PullResult{}, err
+		}
+		return PullResult{Connector: updated, Imported: len(ws), Summary: map[string]int{}}, nil
 	case FindingsClient:
 		fs, err := cl.Fetch(ctx)
 		if err != nil {

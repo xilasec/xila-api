@@ -124,7 +124,8 @@ func (r *Repository) ResolveIdentities(ctx context.Context, projectID string, id
 	}
 
 	current := map[string][]string{}
-	rows, err := tx.Query(ctx, `SELECT id::text, current_digests FROM assets WHERE id = ANY($1::uuid[])`, assetOf)
+	rows, err := tx.Query(ctx, `SELECT id::text, ARRAY(SELECT DISTINCT d FROM unnest(current_digests || deployed_digests) AS d ORDER BY d)
+		FROM assets WHERE id = ANY($1::uuid[])`, assetOf)
 	if err != nil {
 		return nil, fmt.Errorf("asset digests: %w", err)
 	}

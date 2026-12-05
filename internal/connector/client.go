@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xilasec/xila-api/internal/deploy"
 	"github.com/xilasec/xila-api/internal/domain"
 	"github.com/xilasec/xila-api/internal/finding"
 )
@@ -36,6 +37,15 @@ type FindingsClient interface {
 	Fetch(ctx context.Context) ([]finding.Finding, error)
 	// Category is the scan-level category for a pull's findings.
 	Category(fs []finding.Finding) domain.Category
+}
+
+// InventoryClient reads where things run instead of findings: the
+// workloads of the remote's clusters and the image builds they run.
+type InventoryClient interface {
+	Client
+	// FetchInventory returns the complete current inventory; it fails rather
+	// than return a partial one.
+	FetchInventory(ctx context.Context) ([]deploy.Workload, error)
 }
 
 // ReportClient fetches a report one of the upload parsers reads (format
@@ -103,7 +113,13 @@ func NewClient(c Connector, token string, hc *http.Client) (Client, error) {
 		if base == "" {
 			base = sccDefaultBase
 		}
-		return &gcpSCC{base: base, parent: c.RemoteProject, keyJSON: token, hc: hc, pageSize: sccPageSize}, nil
+		return &gcpSCC{keyJSON: token, hc: hc, base: base, parent: c.RemoteProject, pageSize: sccPageSize}, nil
+	case KindGKEWorkloads:
+		base := c.BaseURL
+		if base == "" {
+			base = caiDefaultBase
+		}
+		return &gkeWorkloads{keyJSON: token, hc: hc, base: base, parent: c.RemoteProject, pageSize: caiPageSize}, nil
 	case KindTrivyOperator:
 		creds, err := parseTrivyCredentials(token)
 		if err != nil {

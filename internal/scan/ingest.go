@@ -1005,8 +1005,8 @@ type build struct {
 
 // staleBuilds returns the findings about image builds that don't count. Per
 // image asset, the builds that count are its current ones (the digests its
-// latest image scan saw) that the report covers, else the newest build in
-// the report: a registry keeps reporting old builds it still holds, whose
+// latest image scan saw, and the builds running in a cluster) that the
+// report covers, else the newest build in the report: a registry keeps reporting old builds it still holds, whose
 // findings would otherwise keep the image's findings open.
 func staleBuilds(builds []build, current map[string][]string) map[int]bool {
 	byAsset := map[string][]build{}
