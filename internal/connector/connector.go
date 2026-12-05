@@ -52,13 +52,16 @@ const (
 	// its findings are scanner "gcp-scc-api", apart from uploaded exports'
 	// "gcp-scc" for the same reason as Snyk's.
 	KindGCPSCC Kind = "gcp-scc-api"
+	// KindGKEWorkloads reads which image builds run where in GKE clusters
+	// (Cloud Asset Inventory); a pull records no findings (internal/deploy).
+	KindGKEWorkloads Kind = "gke-workloads"
 )
 
 // Valid reports whether k is a supported remote.
 func (k Kind) Valid() bool {
 	switch k {
 	case KindDependencyTrack, KindDefectDojo, KindSnyk, KindGitHub, KindGitLab, KindWiz, KindTenable,
-		KindAWSSecurityHub, KindMicrosoftDefender, KindQualys, KindTrivyOperator, KindGCPSCC:
+		KindAWSSecurityHub, KindMicrosoftDefender, KindQualys, KindTrivyOperator, KindGCPSCC, KindGKEWorkloads:
 		return true
 	}
 	return false
@@ -265,7 +268,7 @@ func (r *Repository) ResolveVersion(ctx context.Context, projectID, name string)
 func (r *Repository) RecordSuccess(ctx context.Context, id, scanID string, count int) (Connector, error) {
 	return one(r.db.QueryRow(ctx, `
 		UPDATE connectors SET last_pulled_at = now(), last_success_at = now(), last_error = '',
-		    last_count = $2, last_scan_id = $3
+		    last_count = $2, last_scan_id = NULLIF($3, '')::uuid
 		WHERE id = $1 RETURNING `+columns, id, count, scanID), "record")
 }
 

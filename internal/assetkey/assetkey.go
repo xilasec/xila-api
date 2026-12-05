@@ -41,7 +41,8 @@ type Identity struct {
 // Resolved is the asset an identity resolved to.
 type Resolved struct {
 	ID string
-	// CurrentDigests are the image builds its latest image scan saw.
+	// CurrentDigests are the image builds that count: the one its latest
+	// image scan saw and the ones running in a cluster (internal/deploy).
 	CurrentDigests []string
 }
 

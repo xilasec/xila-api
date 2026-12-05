@@ -38,6 +38,7 @@ import (
 	"github.com/xilasec/xila-api/internal/cra"
 	"github.com/xilasec/xila-api/internal/customfield"
 	"github.com/xilasec/xila-api/internal/customparser"
+	"github.com/xilasec/xila-api/internal/deploy"
 	"github.com/xilasec/xila-api/internal/engagement"
 	"github.com/xilasec/xila-api/internal/enrichment"
 	"github.com/xilasec/xila-api/internal/evidence"
@@ -379,7 +380,8 @@ func newTestAppOn(t *testing.T, pool *pgxpool.Pool, opts ...func(*config.Config)
 		Vex:          vex.NewHandler(vexRepo, vexSvc).WithNotifier(notifySvc),
 		VexDocuments: vex.NewDocumentHandler(vexDocsSvc),
 		IssueTracker: issuetracker.NewHandler(issueSvc).WithAudit(auditRepo),
-		Connector:    connector.NewHandler(connector.NewService(connectorRepo, ingestSvc, trackerCipher)),
+		Connector: connector.NewHandler(connector.NewService(connectorRepo, ingestSvc, trackerCipher).
+			WithInventory(deploy.NewService(pool, assetRepo, findingRepo))),
 		Correlation:  correlation.NewHandler(correlation.NewService(findingRepo, sbomRepo)),
 		ApiToken:     apitoken.NewHandler(tokenRepo, tokenSvc).WithReauthWindow(cfg.JWT.ReauthWindow),
 		SvcAccount:   serviceaccount.NewHandler(serviceaccount.NewRepository(pool), tokenSvc, tokenRepo, cfg.ServiceAccounts.KeyMaxDays),

@@ -129,6 +129,16 @@
 			tokenMultiline: true
 		},
 		{
+			id: 'gke-workloads',
+			label: 'GKE workloads (Cloud Asset Inventory)',
+			url: 'https://cloudasset.googleapis.com',
+			remote: 'conn.sccRemoteLabel',
+			remoteHint: 'conn.gkeRemoteHint',
+			tokenHint: 'conn.gkeTokenHint',
+			tokenOptional: true,
+			tokenMultiline: true
+		},
+		{
 			id: 'trivy-operator',
 			label: 'Trivy Operator',
 			url: 'https://kubernetes.default.svc',

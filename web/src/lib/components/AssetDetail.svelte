@@ -142,6 +142,16 @@
 		</section>
 	{/if}
 
+	{#if asset.deployed_digests?.length}
+		<section>
+			<h4 class="font-semibold mb-1">{$t('asset.runningBuilds')}</h4>
+			<p class="text-xs text-base-content/60 mb-1">{$t('asset.runningBuildsHint')}</p>
+			{#each asset.deployed_digests as d (d)}
+				<code class="block text-xs font-mono break-all">{d}</code>
+			{/each}
+		</section>
+	{/if}
+
 	<section>
 		<h4 class="font-semibold mb-2 flex items-center gap-2">
 			{$t('asset.exposure')}

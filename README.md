@@ -1043,6 +1043,19 @@ owner must not choose on the server. With no key, it uses the server's own
 Application Default Credentials (GKE workload identity, the metadata server);
 the identity needs Security Center Findings Viewer on the scope.
 
+GKE workloads (`gke-workloads`, same scope and credentials; the identity needs
+Cloud Asset Viewer) records no findings: it reads every pod, service and
+ingress of the scope's clusters from Cloud Asset Inventory and ties the image
+builds that run to the images the organization's projects scan (by digest,
+else repository). Each image gets its running builds (`deployed_digests`,
+which count for a registry's report like the latest scanned build), a
+`kubernetes` asset per workload it runs in (`deployed_as`), and the
+workloads' exposure: a LoadBalancer service or an ingress makes it
+`internet`, any other service `internal` (inference only raises, and never
+overrides an exposure set by hand), which re-ranks the image's findings. A
+build no longer running is cleared by the next pull of the connector that saw
+it.
+
 Auto-triage rules (noise reduction): persistent rules (*conditions → action*)
 that run automatically on every ingest and across the existing backlog, so
 the same triage decision doesn't have to be made twice. Conditions (all AND-ed, any
