@@ -66,7 +66,7 @@ func (Brakeman) Parse(r io.Reader) ([]ParsedFinding, error) {
 		return nil, errors.New(`decode brakeman report: no "scan_info" (expected brakeman -f json output)`)
 	}
 
-	out := make([]ParsedFinding, 0, len(report.Warnings)+len(report.IgnoredWarnings))
+	out := make([]ParsedFinding, 0, len(report.Warnings))
 	for _, w := range report.Warnings {
 		out = append(out, brakemanFinding(w))
 	}
