@@ -135,7 +135,7 @@ status from a parser, and do not let an import overturn local triage.
 Add an advisory source: `internal/vulnmatch` matches every SBOM snapshot
 (`sbom.ListSnapshotInventory`) against OSV.dev, records each snapshot's matches in
 `sbom_vulns`, and turns the current snapshots' hits into a
-synthetic `"osv"` scan per project via `scan.Service.ApplyFindings`. This reuses
+synthetic `"osv"` scan per project version and image asset via `scan.Service.ApplyFindingsTo`. This reuses
 the whole pipeline (upsert → auto-close what's no longer affected → auto-triage
 → dedup → priority → gates → alerts). To add another feed, implement
 `vulnmatch.Source` (`Query(ctx, purls) map[purl][]Vuln`) and register it for `VULNMATCH_SOURCES`. See `osv.go`,
@@ -147,12 +147,22 @@ the `osv` scanner name (per-source provenance lives in metadata), and
 `MultiSource` merges by id and aliases (GHSA wins as the identity). A new scanner
 name would close and recreate every existing finding.
 
-**A failed source must not close findings: on partial failure, send the healthy results through `scan.Service.AddFindings` (no auto-close), not `ApplyFindings`.**
+**A failed source must not close findings: on partial failure, send the healthy results through `scan.Service.AddFindingsTo` (no auto-close), not `ApplyFindingsTo`.**
+
+SBOM-derived findings are filed per image asset: `sbom.Repository.LinkAssets`
+(run before every match and policy evaluation) points each SBOM at the
+project's image asset holding its identity (`assetkey.Image(artifact,
+version)`, digest keys first; `sboms.asset_id`, migration 000144), and
+`vulnmatch` and `policy` apply one `scan.Target{AssetID}` per asset of a
+version. A complete run also applies to every asset still holding open
+findings of its scanner (`OpenFindingAssets`), so they close, and applies the
+asset-less target last (`scan.ApplyOrder`): applied first, its auto-close
+would close the copies the asset targets are about to adopt.
 
 Component policies: `internal/policy` evaluates every current snapshot's
 components (`sbom.CurrentInventory`: license, vulnerability, KEV/EPSS facts) plus
 `pkgmeta.Info` against admin-defined policies. It applies the complete violation
-set as scanner `policy` via `ApplyFindings` (fingerprint = policy id + purl, so a
+set as scanner `policy` via `ApplyFindingsTo` per image asset (fingerprint = policy id + purl, so a
 fixed component auto-closes). To add a condition, add a subject in `condition.go`
 (validate, match, and a table test). Two invariants apply. Unknown facts do not match
 (a component with no license or registry data is neither compliant nor violating). Policy

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,10 +34,14 @@ type policyStore interface {
 }
 
 // inventoryStore yields current SBOM inventory with its facts, and the
-// snapshots' dependency graphs (sbom.Repository).
+// snapshots' dependency graphs (sbom.Repository). Violations are filed per
+// image asset the SBOMs describe (LinkAssets; OpenFindingAssets: where
+// earlier ones still are).
 type inventoryStore interface {
 	CurrentInventory(ctx context.Context, projectIDs []string, versionID string) ([]sbom.InventoryComponent, error)
 	SnapshotGraphs(ctx context.Context, sbomIDs []string) (map[string]sbom.SnapshotGraph, error)
+	LinkAssets(ctx context.Context, projectID string) error
+	OpenFindingAssets(ctx context.Context, projectID, versionID, scanner string) ([]string, error)
 }
 
 // packageMeta yields package-repository metadata per purl (pkgmeta.Repository);
@@ -53,7 +58,7 @@ type licenseGroups interface {
 // findingApplier records a producer's complete findings through the ingest
 // pipeline — upsert, auto-close, auto-triage, dedup, alert (scan.Service).
 type findingApplier interface {
-	ApplyFindings(ctx context.Context, projectID, versionID, scanner string, category domain.Category, findings []finding.Finding) (scan.Scan, error)
+	ApplyFindingsTo(ctx context.Context, t scan.Target, scanner string, category domain.Category, findings []finding.Finding) (scan.Scan, error)
 }
 
 // eventNotifier dispatches events (notify.Service). Optional.
@@ -254,6 +259,9 @@ func (s *Service) evaluate(ctx context.Context, projectID, versionID string) (in
 		}
 	}
 	policies := s.compileAll(ctx, inForce)
+	if err := s.inventory.LinkAssets(ctx, projectID); err != nil {
+		return 0, err
+	}
 	byVersion := map[string][]*Component{}
 	if len(policies) > 0 {
 		comps, err := s.components(ctx, []string{projectID}, versionID, policies)
@@ -279,21 +287,36 @@ func (s *Service) evaluate(ctx context.Context, projectID, versionID string) (in
 				"project_id", projectID, "version_id", t.VersionID)
 			continue
 		}
-		found := violations(policies, byVersion[t.VersionID], t.IsDefault, now)
-		if len(found) == 0 && !t.HasOpen {
-			continue // nothing to record and nothing to close
+		// Each image asset the version's SBOMs describe ("" = none) gets its
+		// own complete violation set, plus every asset still holding open
+		// violations (an empty set there closes them).
+		byAsset := map[string][]*Component{}
+		for _, c := range byVersion[t.VersionID] {
+			byAsset[c.AssetID] = append(byAsset[c.AssetID], c)
 		}
-		sc, err := s.apply.ApplyFindings(ctx, projectID, t.VersionID, Scanner, domain.CategorySCA, found)
-		if err != nil {
-			return total, fmt.Errorf("apply policy violations to version %s: %w", t.VersionID, err)
-		}
-		total += len(found)
-		if s.notifier != nil {
-			nv, err := s.store.NewViolations(ctx, sc.ID)
-			if err != nil {
-				slog.WarnContext(ctx, "policy: listing new violations failed", "error", err, "scan_id", sc.ID)
+		var open []string
+		if t.HasOpen {
+			if open, err = s.inventory.OpenFindingAssets(ctx, projectID, t.VersionID, Scanner); err != nil {
+				return total, err
 			}
-			fresh = append(fresh, nv...)
+		}
+		for _, asset := range scan.ApplyOrder(append(slices.Collect(maps.Keys(byAsset)), open...)) {
+			found := violations(policies, byAsset[asset], t.IsDefault, now)
+			if len(found) == 0 && !slices.Contains(open, asset) {
+				continue // nothing to record and nothing to close
+			}
+			sc, err := s.apply.ApplyFindingsTo(ctx, scan.Target{ProjectID: projectID, VersionID: t.VersionID, AssetID: asset}, Scanner, domain.CategorySCA, found)
+			if err != nil {
+				return total, fmt.Errorf("apply policy violations to version %s: %w", t.VersionID, err)
+			}
+			total += len(found)
+			if s.notifier != nil {
+				nv, err := s.store.NewViolations(ctx, sc.ID)
+				if err != nil {
+					slog.WarnContext(ctx, "policy: listing new violations failed", "error", err, "scan_id", sc.ID)
+				}
+				fresh = append(fresh, nv...)
+			}
 		}
 	}
 	s.notifyFailures(projectID, policies, fresh)

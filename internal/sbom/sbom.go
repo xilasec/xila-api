@@ -440,6 +440,9 @@ type SnapshotComponent struct {
 	// Internal marks a first-party component (internal/component patterns):
 	// matched against private advisories only, never the public ones.
 	Internal bool
+	// AssetID is the image asset the component's SBOM describes ("" = none,
+	// see LinkAssets): its findings go on that asset.
+	AssetID string
 }
 
 // MatchKey is how a component is matched against advisories: its purl, else
@@ -468,7 +471,8 @@ func (r *Repository) ListSnapshotInventory(ctx context.Context, projectID string
 			WHERE $1::uuid IS NULL OR project_id = $1
 			ORDER BY version_id, artifact, created_at DESC
 		)
-		SELECT DISTINCT c.sbom_id, c.project_id, s.version_id, c.name, c.version, c.purl, c.cpe, c.sbom_id IN (SELECT id FROM latest), c.internal
+		SELECT DISTINCT c.sbom_id, c.project_id, s.version_id, c.name, c.version, c.purl, c.cpe, c.sbom_id IN (SELECT id FROM latest), c.internal,
+		       COALESCE(s.asset_id::text, '')
 		FROM sbom_components c
 		JOIN sboms s ON s.id = c.sbom_id
 		WHERE (c.purl <> '' OR c.cpe <> '') AND ($1::uuid IS NULL OR c.project_id = $1)
@@ -487,7 +491,7 @@ func (r *Repository) ListSnapshotInventory(ctx context.Context, projectID string
 	out := []SnapshotComponent{}
 	for rows.Next() {
 		var c SnapshotComponent
-		if err := rows.Scan(&c.SbomID, &c.ProjectID, &c.VersionID, &c.Name, &c.Version, &c.Purl, &c.Cpe, &c.Current, &c.Internal); err != nil {
+		if err := rows.Scan(&c.SbomID, &c.ProjectID, &c.VersionID, &c.Name, &c.Version, &c.Purl, &c.Cpe, &c.Current, &c.Internal, &c.AssetID); err != nil {
 			return nil, fmt.Errorf("scan snapshot component: %w", err)
 		}
 		out = append(out, c)

@@ -73,15 +73,19 @@ type inventoryStore interface {
 	// snapshots it evaluated are still the version's current ones.
 	LockProject(ctx context.Context, projectID string) (func(), error)
 	CurrentSnapshots(ctx context.Context, projectID, versionID string) ([]string, error)
+	// LinkAssets resolves each SBOM's image asset; a version's findings are
+	// filed per asset (OpenFindingAssets: where earlier ones still are).
+	LinkAssets(ctx context.Context, projectID string) error
+	OpenFindingAssets(ctx context.Context, projectID, versionID, scanner string) ([]string, error)
 }
 
 // findingApplier records a producer's findings through the normal ingest
 // pipeline — upsert, auto-close, auto-triage, cross-tool dedup, alert
-// (scan.Service). AddFindings is the same minus auto-close, for a run that
+// (scan.Service). AddFindingsTo is the same minus auto-close, for a run that
 // knows its view is incomplete.
 type findingApplier interface {
-	ApplyFindings(ctx context.Context, projectID, versionID, scanner string, category domain.Category, findings []finding.Finding) (scan.Scan, error)
-	AddFindings(ctx context.Context, projectID, versionID, scanner string, category domain.Category, findings []finding.Finding) (scan.Scan, error)
+	ApplyFindingsTo(ctx context.Context, t scan.Target, scanner string, category domain.Category, findings []finding.Finding) (scan.Scan, error)
+	AddFindingsTo(ctx context.Context, t scan.Target, scanner string, category domain.Category, findings []finding.Finding) (scan.Scan, error)
 }
 
 // target is one project version the current inventory produces findings on.
@@ -224,6 +228,9 @@ func (s *Service) MatchProject(ctx context.Context, projectID string) (int, erro
 // last complete evaluation, and findings are applied without auto-close — a
 // vulnerability only the failed source knows must not be closed as "fixed".
 func (s *Service) match(ctx context.Context, projectID string) (int, error) {
+	if err := s.inventory.LinkAssets(ctx, projectID); err != nil {
+		return 0, err
+	}
 	components, err := s.inventory.ListSnapshotInventory(ctx, projectID)
 	if err != nil {
 		return 0, err
@@ -284,13 +291,15 @@ func (s *Service) match(ctx context.Context, projectID string) (int, error) {
 		sbomIDs  []string
 		seenSbom = map[string]bool{}
 		matches  []sbom.SnapshotVuln
-		// Findings per project version from its current inventory only. Versions
-		// with inventory but zero matches are still applied, so previously-reported
-		// vulns that are now resolved get auto-closed.
-		byTarget    = map[target][]finding.Finding{}
+		// Findings per project version and image asset ("" = none) from its
+		// current inventory only. Versions with inventory but zero matches are
+		// still applied, so previously-reported vulns that are now resolved get
+		// auto-closed.
+		byTarget    = map[target]map[string][]finding.Finding{}
+		assets      = map[target][]string{} // the assets its current snapshots describe
 		targets     []target
 		evaluated   = map[target][]string{} // the current snapshots this run saw
-		seenFinding = map[string]bool{}     // project|version|purl: two artifacts can ship the same package
+		seenFinding = map[string]bool{}     // project|version|asset|purl: two artifacts can ship the same package
 	)
 	for _, c := range components {
 		if !seenSbom[c.SbomID] {
@@ -314,10 +323,16 @@ func (s *Service) match(ctx context.Context, projectID string) (int, error) {
 		if !slices.Contains(evaluated[t], c.SbomID) {
 			evaluated[t] = append(evaluated[t], c.SbomID)
 		}
-		if fk := c.ProjectID + "|" + c.VersionID + "|" + key; !seenFinding[fk] {
+		if !slices.Contains(assets[t], c.AssetID) {
+			assets[t] = append(assets[t], c.AssetID)
+		}
+		if fk := c.ProjectID + "|" + c.VersionID + "|" + c.AssetID + "|" + key; !seenFinding[fk] {
 			seenFinding[fk] = true
+			if byTarget[t] == nil {
+				byTarget[t] = map[string][]finding.Finding{}
+			}
 			for _, v := range vulns[key] {
-				byTarget[t] = append(byTarget[t], toFinding(c, v))
+				byTarget[t][c.AssetID] = append(byTarget[t][c.AssetID], toFinding(c, v))
 			}
 		}
 	}
@@ -331,7 +346,7 @@ func (s *Service) match(ctx context.Context, projectID string) (int, error) {
 
 	total := 0
 	for _, t := range targets {
-		applied, err := s.applyIfCurrent(ctx, t, evaluated[t], byTarget[t], partial == nil)
+		applied, err := s.applyIfCurrent(ctx, t, evaluated[t], assets[t], byTarget[t], partial == nil)
 		if err != nil {
 			// One bad project shouldn't abort the whole sweep.
 			slog.WarnContext(ctx, "vulnmatch: applying findings failed",
@@ -356,7 +371,10 @@ func (s *Service) match(ctx context.Context, projectID string) (int, error) {
 // findings the newer release already closed. The newer upload's own run
 // applies instead. The lock makes check-then-apply atomic across instances; it
 // is never held over the network. complete=false applies without auto-close.
-func (s *Service) applyIfCurrent(ctx context.Context, t target, evaluated []string, found []finding.Finding, complete bool) (int, error) {
+// Each image asset is applied on its own (its findings, its auto-close); a
+// complete run also applies to the assets still holding open findings no
+// current snapshot describes any more, so those close.
+func (s *Service) applyIfCurrent(ctx context.Context, t target, evaluated, assets []string, found map[string][]finding.Finding, complete bool) (int, error) {
 	if !complete && len(found) == 0 {
 		return 0, nil // nothing to add, and nothing may be closed
 	}
@@ -375,20 +393,35 @@ func (s *Service) applyIfCurrent(ctx context.Context, t target, evaluated []stri
 			"project_id", t.project, "version_id", t.version)
 		return 0, nil
 	}
-	apply := s.apply.ApplyFindings
-	if !complete {
-		apply = s.apply.AddFindings
-	}
-	sc, err := apply(ctx, t.project, t.version, Scanner, domain.CategorySCA, found)
-	if err != nil {
-		return 0, err
-	}
-	if s.tagger != nil && slices.ContainsFunc(found, func(f finding.Finding) bool { return f.Metadata["feed_tags"] != nil }) {
-		if err := s.tagger.ApplyFeedTags(ctx, sc.ID); err != nil {
-			return 0, fmt.Errorf("feed rule tags: %w", err)
+	apply := s.apply.ApplyFindingsTo
+	groups := slices.Clone(assets)
+	if complete {
+		open, err := s.inventory.OpenFindingAssets(ctx, t.project, t.version, Scanner)
+		if err != nil {
+			return 0, err
 		}
+		groups = append(groups, open...)
+	} else {
+		apply = s.apply.AddFindingsTo
 	}
-	return len(found), nil
+	total := 0
+	for _, asset := range scan.ApplyOrder(groups) {
+		fs := found[asset]
+		if !complete && len(fs) == 0 {
+			continue
+		}
+		sc, err := apply(ctx, scan.Target{ProjectID: t.project, VersionID: t.version, AssetID: asset}, Scanner, domain.CategorySCA, fs)
+		if err != nil {
+			return total, err
+		}
+		if s.tagger != nil && slices.ContainsFunc(fs, func(f finding.Finding) bool { return f.Metadata["feed_tags"] != nil }) {
+			if err := s.tagger.ApplyFeedTags(ctx, sc.ID); err != nil {
+				return total, fmt.Errorf("feed rule tags: %w", err)
+			}
+		}
+		total += len(fs)
+	}
+	return total, nil
 }
 
 // toFinding turns one (component, advisory) pair into a finding. ProjectID,

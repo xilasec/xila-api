@@ -1498,6 +1498,13 @@ stays up to date:
 - Findings carry the CVE, so they are deduplicated across tools against the same CVE from
   Trivy/Grype instead of being counted twice. They then get EPSS/KEV priority,
   auto-triage, compliance mapping, gates and alerts.
+- An image's SBOM files its findings on the image's asset: an SBOM whose
+  artifact (and version, when it is a digest) names an image a scan of the
+  project already filed under an asset is linked to it, so its `osv` and
+  `policy` findings sit next to Trivy's and Grype's for that image and
+  deduplicate with them. Findings filed before the link move onto the image
+  with their triage. An SBOM naming no such image keeps its findings on the
+  project.
 
 The workflow: generate SBOMs however you like (Syft, `cdxgen`, your build),
 upload once, and Xila keeps them scored. Each upload is matched immediately

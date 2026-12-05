@@ -40,6 +40,8 @@ type InventoryComponent struct {
 	// Internal marks a first-party component (internal/component patterns):
 	// never sent to public registries or public advisory sources.
 	Internal bool
+	// AssetID is the image asset the SBOM describes ("" = none).
+	AssetID string
 
 	// Reachability, read from the SBOM's own dependency graph (nil/"" when the
 	// document carried none): Direct = the project depends on it on purpose;
@@ -80,7 +82,7 @@ func (r *Repository) CurrentInventory(ctx context.Context, projectIDs []string, 
 			  AND project_id IN (SELECT id FROM projects WHERE` + archive.Project("") + `)
 			ORDER BY version_id, artifact, created_at DESC, id DESC
 		)
-		SELECT c.id, c.bom_ref, c.sbom_id, c.project_id, p.name, p.custom, s.version_id, pv.name, pv.is_default,
+		SELECT c.id, c.bom_ref, c.sbom_id, COALESCE(s.asset_id::text, ''), c.project_id, p.name, p.custom, s.version_id, pv.name, pv.is_default,
 		       c.type, c.kind, c.ml, c."group", c.name, c.version, c.purl, c.hashes, COALESCE(c.integrity, ''), c.internal,
 		       c.direct, c.depth, c.scope,
 		       c.license, COALESCE(c.license_expression, ''), c.license_resolved,
@@ -127,7 +129,7 @@ func (r *Repository) CurrentInventory(ctx context.Context, projectIDs []string, 
 			c    InventoryComponent
 			rank *int
 		)
-		if err := rows.Scan(&c.ID, &c.BomRef, &c.SbomID, &c.ProjectID, &c.ProjectName, &c.ProjectCustom, &c.VersionID, &c.VersionName, &c.IsDefault,
+		if err := rows.Scan(&c.ID, &c.BomRef, &c.SbomID, &c.AssetID, &c.ProjectID, &c.ProjectName, &c.ProjectCustom, &c.VersionID, &c.VersionName, &c.IsDefault,
 			&c.Type, &c.Kind, &c.ML, &c.Group, &c.Name, &c.Version, &c.Purl, &c.Hashes, &c.Integrity, &c.Internal,
 			&c.Direct, &c.Depth, &c.Scope,
 			&c.License, &c.LicenseExpression, &c.LicenseResolved,

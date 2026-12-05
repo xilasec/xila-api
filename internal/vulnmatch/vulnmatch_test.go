@@ -20,6 +20,14 @@ type fakeInventory struct {
 	// current overrides a project's current snapshots, simulating an upload that
 	// lands while the match is running; default: the Current items.
 	current map[string][]string
+	// open: project|version -> the assets holding open osv findings.
+	open map[string][]string
+}
+
+func (f *fakeInventory) LinkAssets(context.Context, string) error { return nil }
+
+func (f *fakeInventory) OpenFindingAssets(_ context.Context, projectID, versionID, _ string) ([]string, error) {
+	return f.open[projectID+"|"+versionID], nil
 }
 
 func (f *fakeInventory) ListSnapshotInventory(context.Context, string) ([]sbom.SnapshotComponent, error) {
@@ -63,20 +71,71 @@ type applied struct {
 	projectID string
 	versionID string
 	scanner   string
+	assetID   string
 	findings  []finding.Finding
 	additive  bool // AddFindings: nothing auto-closed
 }
 
 type fakeApplier struct{ calls []applied }
 
-func (f *fakeApplier) ApplyFindings(_ context.Context, projectID, versionID, scanner string, _ domain.Category, fs []finding.Finding) (scan.Scan, error) {
-	f.calls = append(f.calls, applied{projectID: projectID, versionID: versionID, scanner: scanner, findings: fs})
+func (f *fakeApplier) ApplyFindingsTo(_ context.Context, t scan.Target, scanner string, _ domain.Category, fs []finding.Finding) (scan.Scan, error) {
+	f.calls = append(f.calls, applied{projectID: t.ProjectID, versionID: t.VersionID, assetID: t.AssetID, scanner: scanner, findings: fs})
 	return scan.Scan{ID: "scan-1"}, nil
 }
 
-func (f *fakeApplier) AddFindings(_ context.Context, projectID, versionID, scanner string, _ domain.Category, fs []finding.Finding) (scan.Scan, error) {
-	f.calls = append(f.calls, applied{projectID: projectID, versionID: versionID, scanner: scanner, findings: fs, additive: true})
+func (f *fakeApplier) AddFindingsTo(_ context.Context, t scan.Target, scanner string, _ domain.Category, fs []finding.Finding) (scan.Scan, error) {
+	f.calls = append(f.calls, applied{projectID: t.ProjectID, versionID: t.VersionID, assetID: t.AssetID, scanner: scanner, findings: fs, additive: true})
 	return scan.Scan{ID: "scan-1"}, nil
+}
+
+// An SBOM describing an image files its findings on that image: the same
+// vulnerable package in an image SBOM and an unlinked one is two findings,
+// one per target. A complete run also applies (empty) to an asset whose
+// open findings no current SBOM describes any more, so they close; a partial
+// run applies only what it found.
+func TestMatchFilesFindingsPerImageAsset(t *testing.T) {
+	const purl = "pkg:npm/qs@6.5.0"
+	items := []sbom.SnapshotComponent{
+		{SbomID: "s-img", ProjectID: "p1", VersionID: "v1", Name: "qs", Version: "6.5.0", Purl: purl, Current: true, AssetID: "img-a"},
+		{SbomID: "s-src", ProjectID: "p1", VersionID: "v1", Name: "qs", Version: "6.5.0", Purl: purl, Current: true},
+	}
+	src := &fakeSource{byPurl: map[string][]Vuln{purl: {{ID: "GHSA-hrpp-h998-j3pp", CVEs: []string{"CVE-2022-24999"}, Severity: domain.SeverityHigh}}}}
+
+	for _, partial := range []bool{false, true} {
+		inv := &fakeInventory{items: items, open: map[string][]string{"p1|v1": {"img-a", "img-old"}}}
+		app := &fakeApplier{}
+		var s Source = src
+		if partial {
+			s = partialSource{src}
+		}
+		if _, err := NewService(inv, app, s).Match(context.Background()); err != nil && !partial {
+			t.Fatal(err)
+		}
+		got := map[string]int{}
+		for _, c := range app.calls {
+			got[c.assetID] = len(c.findings)
+		}
+		want := map[string]int{"": 1, "img-a": 1, "img-old": 0}
+		if partial {
+			want = map[string]int{"": 1, "img-a": 1}
+		}
+		if len(got) != len(want) {
+			t.Fatalf("partial=%v: applied per asset %v, want %v", partial, got, want)
+		}
+		for a, n := range want {
+			if got[a] != n {
+				t.Errorf("partial=%v: asset %q got %d findings, want %d", partial, a, got[a], n)
+			}
+		}
+	}
+}
+
+// partialSource answers like its source but reports another source failed.
+type partialSource struct{ Source }
+
+func (p partialSource) Query(ctx context.Context, purls []string) (map[string][]Vuln, error) {
+	v, _ := p.Source.Query(ctx, purls)
+	return v, &PartialError{Failed: map[string]error{"github": context.DeadlineExceeded}}
 }
 
 // Each branch's current SBOM produces findings on that branch only: main

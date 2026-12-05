@@ -1,0 +1,1 @@
+ALTER TABLE sboms DROP COLUMN IF EXISTS asset_id;
