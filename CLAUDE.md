@@ -990,6 +990,18 @@ and `internal/server/smoke_test.go` (missing smoke wiring causes a nil panic in 
   the owner already has its own asset for the image the copy is superseded
   (findings archived, keys dropped), never merged: an asset-scoped
   fingerprint can't be recomputed.
+- Build provenance (`internal/provenance`): a leader sweep
+  (`PROVENANCE_*`), never in ingest, looks up each image build (current and
+  running digests of image assets; `provenance_checks` per digest, rechecked
+  after `PROVENANCE_RECHECK`) through `Fetcher`s: `OCI` (anonymous registry
+  pull of BuildKit attestation manifests) and `ContainerAnalysis` (Cloud Build
+  BUILD occurrences, server's Google credentials via `internal/gcpauth`, shared
+  with the SCC/GKE connectors). Repository extraction is pure
+  (`SourceRepo`/`CloudBuildSourceRepo`, table-tested; a new format adds a path
+  there). What it finds goes to `ownership.Service.ClaimAsset`, the same
+  rules as `FileImage` plus: a weaker signal never overrides the one that
+  placed the asset (`rank`). Only public messages are stored in
+  `provenance_checks.error` (`publicError`); the registry's words stay in logs.
 - Deployments (`internal/deploy`): the `gke-workloads` connector (an
   `InventoryClient`: a pull records no scan) reads pods/services/ingresses
   from Cloud Asset Inventory (`connector.workloadsFrom`, pure and tested) and

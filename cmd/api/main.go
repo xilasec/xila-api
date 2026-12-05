@@ -71,6 +71,7 @@ import (
 	"github.com/xilasec/xila-api/internal/policy"
 	"github.com/xilasec/xila-api/internal/portfolio"
 	"github.com/xilasec/xila-api/internal/project"
+	"github.com/xilasec/xila-api/internal/provenance"
 	"github.com/xilasec/xila-api/internal/psirt"
 	"github.com/xilasec/xila-api/internal/ratelimit"
 	"github.com/xilasec/xila-api/internal/remediation"
@@ -413,6 +414,13 @@ func run() error {
 		appliers = append(appliers, nvdSvc)
 	}
 	ownershipSvc := ownership.NewService(ownership.NewRepository(db), findingRepo)
+	provenanceHTTP := netguard.NewClient(30 * time.Second)
+	provenanceFetchers := []provenance.Fetcher{provenance.NewOCI(provenanceHTTP)}
+	if cfg.Provenance.ContainerAnalysis {
+		provenanceFetchers = append(provenanceFetchers, provenance.NewContainerAnalysis(provenance.ContainerAnalysisBase, provenanceHTTP))
+	}
+	provenanceSvc := provenance.NewService(provenance.NewRepository(db), ownershipSvc,
+		cfg.Provenance.Recheck, cfg.Provenance.Batch, provenanceFetchers...)
 	ingestSvc := scan.NewService(scanRepo, findingRepo, projectRepo, parsers, notifySvc, appliers, scanRepo).
 		WithFollowUps(remediationSvc).
 		WithSkipUnchanged(cfg.Ingest.SkipUnchanged).
@@ -745,6 +753,9 @@ func run() error {
 		// field reads change without a new scan, so a sweep keeps every project,
 		// asset and finding fresh within COMPUTED_FIELDS_INTERVAL (0 = off).
 		job(func() { runComputedFields(ctx, computedSvc, cfg.ComputedFields.Interval) })
+		// Image build provenance: which repository each image build came from
+		// files the image with that repository's project (PROVENANCE_*).
+		job(func() { provenanceSvc.Run(ctx, cfg.Provenance.Interval) })
 		// Sessions past their idle timeout or lifetime are deleted hourly.
 		job(func() { runSessionPurge(ctx, sessionStore, cfg.JWT.IdleTimeout, cfg.JWT.MaxAge) })
 		// Scheduled triage rules (a "daily" rule's time-based conditions).

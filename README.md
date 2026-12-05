@@ -3269,6 +3269,21 @@ project and never overrides a person: moving an asset by hand (asset page, or
 has none and no other project of the organization has it. The asset page shows
 why an asset is in its project.
 
+Build provenance is looked up in the background (`PROVENANCE_INTERVAL`, 6h by
+default, `0` = off; each build again after `PROVENANCE_RECHECK`, 7 days;
+`PROVENANCE_BATCH` builds per run, 200). For each image build Xila knows (the
+digests scanned, and those running in clusters) it reads the SLSA provenance
+BuildKit stores next to the image in its registry (`docker buildx`,
+`docker/build-push-action`; anonymous pulls only), and, for Artifact Registry
+and Container Registry images, the build occurrences Cloud Build records in
+Container Analysis, with the server's Google credentials
+(`PROVENANCE_CONTAINER_ANALYSIS=false` skips it; the server's account needs
+`containeranalysis.occurrences.list`, e.g. Container Analysis Occurrences
+Viewer, on the image's project). A provenance that names a repository files
+the image like the label does, but never over a CI job's placement or a
+person's. Builds from an uploaded source or a local directory name none, so
+they stay where they are.
+
 ### Backpressure & queue visibility
 
 Accepting an upload we can't process for an hour is worse than refusing it. The

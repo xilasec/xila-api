@@ -168,7 +168,7 @@
 		<p class="text-xs text-base-content/60 mb-2">
 			{#if asset.owner_source}
 				<span class="badge badge-ghost badge-xs mr-1">{$t(/** @type {any} */ (`asset.ownerSource.${asset.owner_source}`))}</span>
-				<span class="break-all">{asset.owner_evidence}</span>
+				<span class="wrap-anywhere">{asset.owner_evidence}</span>
 			{:else}
 				{$t('asset.ownerFirstSeen')}
 			{/if}

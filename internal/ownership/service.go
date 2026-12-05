@@ -14,6 +14,7 @@ type store interface {
 	OwnedElsewhere(ctx context.Context, projectID string, keys []string) (string, error)
 	Mark(ctx context.Context, assetID string, sig Signal) error
 	Move(ctx context.Context, assetID, toProject string, sig Signal, actor string, supersede bool) (MoveResult, error)
+	AssetOwner(ctx context.Context, assetID string) (projectID, source string, err error)
 }
 
 // regrouper re-elects a project's dedup groups (finding.Repository): a move
@@ -122,6 +123,32 @@ func (s *Service) move(ctx context.Context, assetID, to string, sig Signal, acto
 		}
 	}
 	return res, nil
+}
+
+// ClaimAsset applies a signal learned about an image after the fact (its
+// build provenance, internal/provenance): an image in a project without a
+// repository moves to the project of the repository the signal names, by the
+// same rules as FileImage. A weaker signal never overrides a stronger one
+// that placed the asset (a CI job beats provenance), nor a person. Returns
+// whether it moved.
+func (s *Service) ClaimAsset(ctx context.Context, assetID string, sig Signal) (bool, error) {
+	project, current, err := s.repo.AssetOwner(ctx, assetID)
+	if err != nil || current == SourceManual || rank[current] > rank[sig.Source] {
+		return false, err
+	}
+	owner, found, err := s.repo.Owner(ctx, project, sig.RepoURL)
+	if err != nil || !found {
+		return false, err
+	}
+	if owner == project {
+		return false, s.repo.Mark(ctx, assetID, sig)
+	}
+	repoKey, err := s.repo.RepoKey(ctx, project)
+	if err != nil || repoKey != "" {
+		return false, err
+	}
+	res, err := s.move(ctx, assetID, owner, sig, "system", true)
+	return err == nil && res.From != res.To, err
 }
 
 // Mark records on an asset the signal that keeps it in its project.
