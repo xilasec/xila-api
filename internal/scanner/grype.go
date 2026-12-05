@@ -101,6 +101,10 @@ func (Grype) ParseIdentity(r io.Reader) ([]ParsedFinding, ReportIdentity, error)
 			if d, ok := t["manifestDigest"].(string); ok {
 				ident.Digests = append(ident.Digests, d)
 			}
+			if labels, ok := t["labels"].(map[string]any); ok {
+				src, _ := labels[OCISourceLabel].(string)
+				ident.Source = strings.TrimSpace(src)
+			}
 		case string:
 			image = t
 		}

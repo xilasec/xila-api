@@ -5222,6 +5222,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/assets/{assetID}/owner": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Move an asset to another project
+         * @description Files the asset in another project of its organization by hand, with
+         *     its findings, their comments and history (each records the move).
+         *     Findings on the default version land on the target's default version,
+         *     others on its version of the same name. Risk acceptances stay with the
+         *     project that decided them: an accepted finding reopens. Automation
+         *     never moves the asset again. Needs editor on both projects; a target
+         *     that already has its own asset for the image is refused.
+         */
+        post: operations["moveAsset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/assets/{assetID}/relations": {
         parameters: {
             query?: never;
@@ -10069,9 +10095,11 @@ export interface components {
             readonly source_root?: string;
             /**
              * Format: uuid
-             * @description The router project that filed this scan here, as its share of an organization-wide cloud export (see Cloud routing).
+             * @description The project that filed this scan here, as a router's share of an organization-wide cloud export (see Cloud routing) or as an upload of an image another project owns (see Repository ownership).
              */
             readonly routed_from?: string | null;
+            /** @description The repository the uploading CI job said it runs in. */
+            readonly repo_url?: string;
             /**
              * Format: uuid
              * @description Set when this scan's content hash matched its target's previous
@@ -10412,10 +10440,10 @@ export interface components {
         FindingEvent: {
             id?: number;
             /** @enum {string} */
-            kind?: "created" | "status" | "severity" | "assignee" | "comment" | "attachment" | "assessment" | "tags" | "custom_field";
+            kind?: "created" | "status" | "severity" | "assignee" | "comment" | "attachment" | "assessment" | "tags" | "custom_field" | "duplicate" | "vex" | "project";
             /** @description For `custom_field`: the field's key. `from`/`to` are its values (a user field shows the email). */
             field?: string;
-            /** @description For `assessment`: the requested change, e.g. `status → false_positive`. */
+            /** @description For `assessment`: the requested change, e.g. `status → false_positive`. For `project`: the project the finding moved from (with its asset). */
             from?: string | null;
             /** @description For `assessment`: `pending`, `approved` or `rejected`. */
             to?: string | null;
@@ -11255,6 +11283,18 @@ export interface components {
             deployed_digests?: string[];
             /** Format: date-time */
             deployed_at?: string | null;
+            /**
+             * @description Why the asset is in its project: the CI of the project's repository
+             *     scanned it (ci), its org.opencontainers.image.source label names the
+             *     repository (label), its build provenance does (provenance), or a
+             *     person moved it (manual, which automation never overrides). Empty:
+             *     where it was first seen.
+             * @enum {string}
+             */
+            readonly owner_source?: "" | "ci" | "label" | "provenance" | "manual";
+            readonly owner_evidence?: string;
+            /** Format: date-time */
+            readonly owner_changed_at?: string | null;
             /**
              * @description The digests (sha256:...) of the image build its latest image scan
              *     saw. A registry's report about the image (Security Command Center)
@@ -12535,6 +12575,16 @@ export interface components {
          *     to another directory or runner. `xila upload` sends it by default.
          */
         ScanUploadSourceRoot: string;
+        /**
+         * @description The repository the uploading CI job runs in (`xila upload` sends it
+         *     from the CI environment, credentials stripped). A source scan (no
+         *     image, no asset) sets its project's repository when the project has
+         *     none and no other project of the organization has it. An image scan
+         *     says the image is built from that repository: the project of the
+         *     organization with that repository owns the image (see Repository
+         *     ownership), and the scan is filed there.
+         */
+        ScanUploadRepoURL: string;
         /** @description Overrides the SBOM's own subject name. */
         SbomUploadArtifact: string;
         /** @description The artifact's own version (not the project branch). */
@@ -16773,6 +16823,16 @@ export interface operations {
                  *     to another directory or runner. `xila upload` sends it by default.
                  */
                 source_root?: components["parameters"]["ScanUploadSourceRoot"];
+                /**
+                 * @description The repository the uploading CI job runs in (`xila upload` sends it
+                 *     from the CI environment, credentials stripped). A source scan (no
+                 *     image, no asset) sets its project's repository when the project has
+                 *     none and no other project of the organization has it. An image scan
+                 *     says the image is built from that repository: the project of the
+                 *     organization with that repository owns the image (see Repository
+                 *     ownership), and the scan is filed there.
+                 */
+                repo_url?: components["parameters"]["ScanUploadRepoURL"];
             };
             header?: never;
             path?: never;
@@ -16985,6 +17045,16 @@ export interface operations {
                  *     to another directory or runner. `xila upload` sends it by default.
                  */
                 source_root?: components["parameters"]["ScanUploadSourceRoot"];
+                /**
+                 * @description The repository the uploading CI job runs in (`xila upload` sends it
+                 *     from the CI environment, credentials stripped). A source scan (no
+                 *     image, no asset) sets its project's repository when the project has
+                 *     none and no other project of the organization has it. An image scan
+                 *     says the image is built from that repository: the project of the
+                 *     organization with that repository owns the image (see Repository
+                 *     ownership), and the scan is filed there.
+                 */
+                repo_url?: components["parameters"]["ScanUploadRepoURL"];
             };
             header?: never;
             path: {
@@ -22038,6 +22108,47 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             404: components["responses"]["Error"];
+        };
+    };
+    moveAsset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                assetID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    project_id: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Moved (or already there, now pinned). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        from?: string;
+                        /** Format: uuid */
+                        to?: string;
+                        /** @description Findings moved. */
+                        findings?: number;
+                        superseded?: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
         };
     };
     listAssetRelations: {

@@ -120,6 +120,11 @@ func (f *fakeScans) SetAsset(_ context.Context, _, assetID string) error {
 	return nil
 }
 
+// Retarget is unused by these tests (no ownership configured).
+func (f *fakeScans) Retarget(context.Context, string, string, string) (Scan, error) {
+	return Scan{}, ErrNotFound
+}
+
 const trivyDoc = `{"Results":[
   {"Target":"go.mod","Class":"lang-pkgs","Type":"gomod","Vulnerabilities":[
     {"VulnerabilityID":"CVE-1","PkgName":"pkgA","InstalledVersion":"1.0","Severity":"HIGH"}]},

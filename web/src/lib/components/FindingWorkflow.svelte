@@ -167,6 +167,7 @@
 			case 'assignee': return e.to ? $t('wf.ev.assigned', { who: e.to }) : $t('wf.ev.unassigned', { who: e.from ?? '' });
 			case 'attachment': return $t('wf.ev.attachment', { name: e.to });
 			case 'tags': return e.to ? $t('wf.ev.tags', { tags: e.to }) : $t('wf.ev.tagsRemoved');
+			case 'project': return $t('wf.ev.moved', { from: e.from ?? '', to: e.to ?? '' });
 			case 'assessment':
 				if (e.to === 'pending') return $t('wf.ev.requested', { what: e.from });
 				if (e.to === 'approved') return $t('wf.ev.approved', { what: e.from });

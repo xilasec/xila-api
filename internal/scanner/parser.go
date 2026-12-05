@@ -60,7 +60,14 @@ type Parser interface {
 type ReportIdentity struct {
 	Image   string
 	Digests []string
+	// Source is the repository the image says it is built from: its
+	// org.opencontainers.image.source label (internal/ownership). Labels are
+	// inherited from the base image, so it is a hint, not proof.
+	Source string
 }
+
+// OCISourceLabel names an image's source repository.
+const OCISourceLabel = "org.opencontainers.image.source"
 
 // IdentityParser is a Parser whose reports name what they scanned. Ingest
 // uses it to file an image scan under its image's asset when the upload

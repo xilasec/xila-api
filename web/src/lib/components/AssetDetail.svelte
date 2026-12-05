@@ -29,6 +29,9 @@
 	let relForm = $state({ kind: 'built_from', other: '', direction: 'from' });
 	let loading = $state(true);
 	let busy = $state(false);
+	// Projects of the asset's organization it can move to.
+	let moveTargets = $state(/** @type {any[]} */ ([]));
+	let moveTo = $state('');
 
 	async function load() {
 		const id = asset.id;
@@ -52,7 +55,35 @@
 		loading = true;
 		load().finally(() => (loading = false));
 		api.listAllAssets().then((a) => (candidates = a.filter((/** @type {any} */ c) => c.id !== asset.id))).catch(() => (candidates = []));
+		loadMoveTargets();
 	});
+
+	async function loadMoveTargets() {
+		try {
+			const [projects, teams] = await Promise.all([api.listProjects(), api.listTeams()]);
+			const orgOf = Object.fromEntries(teams.map((/** @type {any} */ tm) => [tm.id, tm.org_id]));
+			const here = projects.find((/** @type {any} */ p) => p.id === asset.project_id);
+			moveTargets = here
+				? projects.filter((/** @type {any} */ p) => p.id !== here.id && !p.is_collection && orgOf[p.team_id] === orgOf[here.team_id])
+				: [];
+		} catch {
+			moveTargets = [];
+		}
+	}
+
+	async function move() {
+		if (!moveTo) return;
+		busy = true;
+		try {
+			const res = await api.moveAsset(asset.id, moveTo);
+			notify($t('asset.moved', { count: res.findings ?? 0 }), 'success');
+			onchanged({ ...asset, project_id: moveTo, owner_source: 'manual' });
+		} catch (err) {
+			notify(errorMessage(err));
+		} finally {
+			busy = false;
+		}
+	}
 
 	/** @param {SubmitEvent} e */
 	async function saveExposure(e) {
@@ -129,6 +160,28 @@
 			</div>
 		{:else}
 			<span class="text-xs text-base-content/50">{$t('asset.noOpenFindings')}</span>
+		{/if}
+	</section>
+
+	<section>
+		<h4 class="font-semibold mb-1">{$t('asset.owner')}</h4>
+		<p class="text-xs text-base-content/60 mb-2">
+			{#if asset.owner_source}
+				<span class="badge badge-ghost badge-xs mr-1">{$t(/** @type {any} */ (`asset.ownerSource.${asset.owner_source}`))}</span>
+				<span class="break-all">{asset.owner_evidence}</span>
+			{:else}
+				{$t('asset.ownerFirstSeen')}
+			{/if}
+		</p>
+		{#if moveTargets.length}
+			<div class="flex flex-wrap items-center gap-2">
+				<select class="select select-bordered select-sm max-w-xs" bind:value={moveTo} aria-label={$t('asset.moveTo')}>
+					<option value="">{$t('asset.moveTo')}</option>
+					{#each moveTargets as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
+				</select>
+				<button class="btn btn-sm" disabled={!moveTo || busy} onclick={move}>{$t('asset.move')}</button>
+			</div>
+			<p class="text-xs text-base-content/50 mt-1">{$t('asset.moveHint')}</p>
 		{/if}
 	</section>
 

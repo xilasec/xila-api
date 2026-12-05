@@ -20,6 +20,7 @@ import (
 	"github.com/xilasec/xila-api/internal/domain"
 	"github.com/xilasec/xila-api/internal/finding"
 	"github.com/xilasec/xila-api/internal/notify"
+	"github.com/xilasec/xila-api/internal/ownership"
 	"github.com/xilasec/xila-api/internal/scanner"
 )
 
@@ -74,6 +75,7 @@ type scanStore interface {
 	MarkUnchanged(ctx context.Context, id, repeatOf, contentHash string, summary map[string]int) (Scan, error)
 	// SetAsset files a scan under the asset its report named.
 	SetAsset(ctx context.Context, id, assetID string) error
+	Retarget(ctx context.Context, id, toProject, from string) (Scan, error)
 }
 
 // IngestRequest carries the metadata accompanying a raw scan upload.
@@ -92,6 +94,10 @@ type IngestRequest struct {
 	// the tool. Empty means the parser is keyed by Scanner (native formats).
 	Format    string
 	CommitSHA string
+	// RepoURL is the repository the upload's CI job ran in (xila upload sends
+	// it): a source scan fills its project's empty repo_url, an image scan
+	// says which repository the image is built from (internal/ownership).
+	RepoURL string
 	// Branch or Release names the project version the scan belongs to (at most
 	// one; neither = the project's default version).
 	Branch  string
@@ -163,6 +169,24 @@ type Service struct {
 	// routing files a router project's cloud export in the projects owning
 	// its resources (see WithRouting). Optional.
 	routing cloudRouter
+	// owners files images in the repository projects they are built from
+	// (internal/ownership, see WithOwnership). Optional.
+	owners imageOwner
+}
+
+// imageOwner decides which project an image belongs to (ownership.Service).
+type imageOwner interface {
+	FileImage(ctx context.Context, projectID string, keys []string, signals []ownership.Signal) (ownership.Decision, error)
+	Mark(ctx context.Context, assetID string, sig ownership.Signal) error
+	NoteRepository(ctx context.Context, projectID, repoURL string) error
+}
+
+// WithOwnership files an image scan in the repository project the image is
+// built from (its CI context, its source label), and fills a project's
+// empty repo_url from a source scan's CI context.
+func (s *Service) WithOwnership(o imageOwner) *Service {
+	s.owners = o
+	return s
 }
 
 // gateReevaluator re-evaluates and stores a project version's gate state
@@ -388,6 +412,7 @@ func (s *Service) createScan(ctx context.Context, req IngestRequest) (Scan, erro
 		EngagementID: engagementID,
 		SplitAssets:  req.SplitAssets,
 		SourceRoot:   req.SourceRoot,
+		RepoURL:      req.RepoURL,
 	})
 }
 
@@ -433,6 +458,9 @@ func (s *Service) runPipeline(ctx context.Context, sc Scan, raw io.Reader, forma
 
 	// Before anything keys on the scan's asset (skip-unchanged, auto-close,
 	// the fingerprint).
+	if err := s.noteRepository(ctx, sc, ident); err != nil {
+		slog.WarnContext(ctx, "filling the project repository from its CI failed", "scan_id", sc.ID, "error", err)
+	}
 	if err := s.fileUnderImage(ctx, &sc, ident); err != nil {
 		if _, ferr := s.scans.Finalize(ctx, sc.ID, domain.ScanFailed, nil, err.Error(), ""); ferr != nil {
 			return Scan{}, errors.Join(err, ferr)
@@ -1090,7 +1118,9 @@ func staleBuilds(builds []build, current map[string][]string) map[int]bool {
 // fileUnderImage files an image scan under its image's asset when the
 // upload named none (resolved by the image's repository or digest, created
 // on first use), and records the image's keys and current digests on the
-// scan's asset. Nothing for a report that names no image or a split scan.
+// scan's asset. With ownership, the scan first moves to the project owning
+// the image (the image too, when a signal says so; internal/ownership).
+// Nothing for a report that names no image or a split scan.
 func (s *Service) fileUnderImage(ctx context.Context, sc *Scan, ident scanner.ReportIdentity) error {
 	if s.assets == nil || ident.Image == "" || sc.SplitAssets {
 		return nil
@@ -1098,6 +1128,10 @@ func (s *Service) fileUnderImage(ctx context.Context, sc *Scan, ident scanner.Re
 	id := assetkey.Image(ident.Image, ident.Digests...)
 	if !id.Valid() {
 		return nil
+	}
+	sig, err := s.fileWithOwner(ctx, sc, id, ident)
+	if err != nil {
+		return err
 	}
 	if sc.AssetID == nil {
 		resolved, err := s.assets.ResolveIdentities(ctx, sc.ProjectID, []assetkey.Identity{id})
@@ -1112,7 +1146,56 @@ func (s *Service) fileUnderImage(ctx context.Context, sc *Scan, ident scanner.Re
 	if err := s.assets.RecordImage(ctx, sc.ProjectID, *sc.AssetID, id); err != nil {
 		return fmt.Errorf("record image: %w", err)
 	}
+	if sig != nil {
+		if err := s.owners.Mark(ctx, *sc.AssetID, *sig); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// fileWithOwner moves an image scan to the project owning the image, from
+// the upload's CI context and the image's source label. A scan that moves
+// resolves its asset there afresh. It returns the signal to record on the
+// image's asset.
+func (s *Service) fileWithOwner(ctx context.Context, sc *Scan, id assetkey.Identity, ident scanner.ReportIdentity) (*ownership.Signal, error) {
+	if s.owners == nil || sc.EngagementID != nil || sc.RoutedFrom != nil {
+		return nil, nil
+	}
+	var signals []ownership.Signal
+	if sc.RepoURL != "" {
+		signals = append(signals, ownership.Signal{Source: ownership.SourceCI, RepoURL: sc.RepoURL,
+			Evidence: "scanned by the CI of " + sc.RepoURL + " (scan " + sc.ID + ")"})
+	}
+	if ident.Source != "" {
+		signals = append(signals, ownership.Signal{Source: ownership.SourceLabel, RepoURL: ident.Source,
+			Evidence: "image label " + scanner.OCISourceLabel + "=" + ident.Source})
+	}
+	d, err := s.owners.FileImage(ctx, sc.ProjectID, id.Keys, signals)
+	if err != nil {
+		return nil, fmt.Errorf("image owner: %w", err)
+	}
+	if d.Project != sc.ProjectID {
+		moved, err := s.scans.Retarget(ctx, sc.ID, d.Project, sc.ProjectID)
+		if err != nil {
+			return nil, fmt.Errorf("file the scan with the image's owner: %w", err)
+		}
+		slog.InfoContext(ctx, "image scan filed with the image's owner", "scan_id", sc.ID,
+			"uploaded_to", sc.ProjectID, "owner", d.Project)
+		moved.AssetID = nil // resolved in the owner by identity
+		*sc = moved
+	}
+	return d.Signal, nil
+}
+
+// noteRepository fills the project's empty repo_url from a source scan's CI
+// context: a scan of no image and no asset, uploaded by a repository's CI.
+func (s *Service) noteRepository(ctx context.Context, sc Scan, ident scanner.ReportIdentity) error {
+	if s.owners == nil || sc.RepoURL == "" || ident.Image != "" || sc.AssetID != nil || sc.SplitAssets ||
+		sc.EngagementID != nil || sc.RoutedFrom != nil {
+		return nil
+	}
+	return s.owners.NoteRepository(ctx, sc.ProjectID, sc.RepoURL)
 }
 
 // namedAsset resolves the asset an upload names by identifier (by identity:

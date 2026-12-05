@@ -3246,6 +3246,29 @@ its share even when it's empty, so its fixed findings close. A finding that
 moves projects (a project starts scanning the image) starts its history in the
 new project.
 
+Repository ownership. An image belongs with the repository it is built from:
+the project whose repository (`repo_url`) built it owns it, so its fix plan
+shows the image's upgrades, and registry (SCC), cluster (GKE) and upload
+reports about the image land there. Three signals name an image's repository:
+the CI job that scanned it (`xila upload` sends the repository it runs in, as
+`repo_url`; GitHub Actions, GitLab, Azure Pipelines, Bitbucket, CircleCI,
+Buildkite and Jenkins say it, credentials stripped), the image's
+`org.opencontainers.image.source` label (Trivy and Grype report it), and its
+build provenance. The CI job wins over the label, because labels come with base
+images. When a signal names the repository of another project of the
+organization, an image scan uploaded to a project without a repository (a
+central images project) is filed in that project, and the image moves there:
+the asset keeps its identity, its findings move with their comments and
+history (each records the move), findings on the default version land on the
+owner's default version, and a risk acceptance stays with the project that
+decided it (the finding reopens). Later uploads of the image to the central
+project follow it. Automation never takes an image from another repository
+project and never overrides a person: moving an asset by hand (asset page, or
+`POST /assets/{id}/owner`, editor on both projects) is final. A source scan
+(no image) uploaded by a repository's CI sets its project's repository when it
+has none and no other project of the organization has it. The asset page shows
+why an asset is in its project.
+
 ### Backpressure & queue visibility
 
 Accepting an upload we can't process for an hour is worse than refusing it. The
