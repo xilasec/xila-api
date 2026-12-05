@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/xilasec/xila-api/internal/domain"
 	"github.com/xilasec/xila-api/internal/expr"
 	"github.com/xilasec/xila-api/internal/finding"
@@ -25,17 +27,24 @@ type policyStore interface {
 	ProjectsWithCandidates(ctx context.Context) ([]string, error)
 	CandidateFindingIDs(ctx context.Context, projectID string) ([]string, error)
 	MatchesByProject(ctx context.Context, projectID string) (map[string]Match, error)
-	UpsertMatch(ctx context.Context, m Match) error
-	DeleteMatch(ctx context.Context, findingID string) error
+	UpsertMatches(ctx context.Context, tx pgx.Tx, ms []Match) error
+	DeleteMatches(ctx context.Context, tx pgx.Tx, ids []string) error
 	ReplaceAll(ctx context.Context, ps []Policy, actor string) ([]Policy, error)
 }
 
 // findingStore is the subset of the finding repository the engine needs.
+// SetStatusBatch / SetSeverityBatch replace what used to be one SetStatus /
+// SetSeverity call per finding — see evaluate. RunTx gives evaluate one
+// transaction shared with the policyStore's own tracking-row writes
+// (UpsertMatches / DeleteMatches), so a tracking-row failure can't leave a
+// finding changed but untracked (and the reverse).
 type findingStore interface {
 	ListForTriageScan(ctx context.Context, projectID, scanID string) ([]finding.Finding, error)
 	ListByIDs(ctx context.Context, ids []string) ([]finding.Finding, error)
-	SetStatus(ctx context.Context, id string, t finding.Triage) (finding.Finding, error)
-	SetSeverity(ctx context.Context, id string, sev domain.Severity) (finding.Finding, error)
+	RunTx(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx) error) error
+	SetStatusBatch(ctx context.Context, tx pgx.Tx, writes []finding.StatusWrite) error
+	SetSeverityBatch(ctx context.Context, tx pgx.Tx, writes []finding.SeverityWrite) ([]string, error)
+	Reprioritize(ctx context.Context, s finding.PriorityScope) ([]string, int, error)
 }
 
 // deduper recomputes cross-tool grouping for a project (finding.Repository
@@ -142,40 +151,92 @@ func (s *Service) evaluate(ctx context.Context, projectID string, findings []fin
 		return 0, err
 	}
 	now := s.now()
+
+	// Every finding's decision (election, then planStatus/planSeverity below)
+	// is computed first, purely in Go, from data already in hand — no write
+	// needs the result of an earlier one to decide what it does. That lets
+	// evaluate batch every write the pass calls for into a handful of
+	// grouped, set-based UPDATEs instead of one SetStatus/SetSeverity round
+	// trip per finding (the built-in kernel-headers policy alone can match
+	// tens of thousands at once). A finding needing two writes in one pass
+	// (reverted, then reclaimed by a different policy) still gets them in
+	// order: every revert group runs before any claim group.
+	statusRevert := map[statusGroupKey][]string{}
+	statusClaim := map[statusGroupKey][]string{}
+	severityRevert := map[domain.Severity][]string{}
+	severityClaim := map[domain.Severity][]string{}
+	toUpsert := make([]Match, 0, len(findings))
+	var toDelete []string
 	changed := 0
 	regroup := false
+
 	for _, f := range findings {
 		doc := pairDoc(f, projectFacts)
 		elected, ok := Elect(ctx, policies, now, projectID, projectFacts, doc)
-		m := matches[f.ID]
+		m, hadMatch := matches[f.ID]
 		m.FindingID = f.ID
 
-		statusChanged, err := s.reconcileStatus(ctx, &f, elected, ok, &m)
-		if err != nil {
-			return changed, err
-		}
-		sevChanged, err := s.reconcileSeverity(ctx, &f, elected, ok, &m)
-		if err != nil {
-			return changed, err
-		}
-		if statusChanged {
+		if planStatus(&f, elected, ok, &m, statusRevert, statusClaim) {
 			changed++
 		}
-		if sevChanged {
+		if planSeverity(&f, elected, ok, &m, severityRevert, severityClaim) {
 			changed++
 			regroup = true
 		}
 
 		if m.AppliedStatus == "" && m.AppliedSeverity == "" {
-			if _, had := matches[f.ID]; had {
-				if err := s.policies.DeleteMatch(ctx, f.ID); err != nil {
-					return changed, err
-				}
+			if hadMatch {
+				toDelete = append(toDelete, f.ID)
 			}
-		} else if err := s.policies.UpsertMatch(ctx, m); err != nil {
+		} else {
+			toUpsert = append(toUpsert, m)
+		}
+	}
+	// Nothing to write (the common steady-state case): skip opening a
+	// transaction at all.
+	noWrites := len(statusRevert) == 0 && len(statusClaim) == 0 &&
+		len(severityRevert) == 0 && len(severityClaim) == 0 &&
+		len(toUpsert) == 0 && len(toDelete) == 0
+	var severityChanged []string
+	if !noWrites {
+		// Every finding/severity write and the vuln_policy_matches tracking
+		// rows (UpsertMatches/DeleteMatches) share one transaction: a
+		// tracking-row failure must not leave a finding changed but
+		// untracked (unreclaimable, unrevertable), and the reverse.
+		if err := s.findings.RunTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			if err := s.findings.SetStatusBatch(ctx, tx, statusWrites(statusRevert)); err != nil {
+				return err
+			}
+			ids, err := s.findings.SetSeverityBatch(ctx, tx, severityWrites(severityRevert))
+			if err != nil {
+				return err
+			}
+			severityChanged = append(severityChanged, ids...)
+			if err := s.findings.SetStatusBatch(ctx, tx, statusWrites(statusClaim)); err != nil {
+				return err
+			}
+			ids, err = s.findings.SetSeverityBatch(ctx, tx, severityWrites(severityClaim))
+			if err != nil {
+				return err
+			}
+			severityChanged = append(severityChanged, ids...)
+			if err := s.policies.DeleteMatches(ctx, tx, toDelete); err != nil {
+				return err
+			}
+			return s.policies.UpsertMatches(ctx, tx, toUpsert)
+		}); err != nil {
 			return changed, err
 		}
 	}
+	// Reprioritize was never part of SetSeverity's own transaction either;
+	// only the severity write itself needs to share one with the tracking
+	// rows above.
+	if len(severityChanged) > 0 {
+		if _, _, err := s.findings.Reprioritize(ctx, finding.PriorityScope{FindingIDs: severityChanged}); err != nil {
+			return changed, err
+		}
+	}
+
 	if regroup && s.dedup != nil {
 		if _, err := s.dedup.Deduplicate(ctx, projectID); err != nil {
 			return changed, err
@@ -191,10 +252,41 @@ func (s *Service) evaluate(ctx context.Context, projectID string, findings []fin
 	return changed, nil
 }
 
-// reconcileStatus decides the analysis-status half of one finding against
-// the policy currently elected for it (ok reports whether any apply-mode
-// policy is elected) and updates m in place. It returns whether a write
-// happened.
+// statusGroupKey is the target of one batched status write: every finding
+// planStatus routes to the same key gets one UPDATE (and, for an exception
+// status, one finding_exceptions audit row) instead of its own SetStatus call.
+type statusGroupKey struct {
+	status           domain.FindingStatus
+	actor            string
+	reason           string
+	vexJustification domain.VexJustification
+}
+
+func statusWrites(groups map[statusGroupKey][]string) []finding.StatusWrite {
+	out := make([]finding.StatusWrite, 0, len(groups))
+	for k, ids := range groups {
+		out = append(out, finding.StatusWrite{
+			IDs: ids, Status: k.status, Actor: k.actor, Reason: k.reason, VexJustification: k.vexJustification,
+		})
+	}
+	return out
+}
+
+func severityWrites(groups map[domain.Severity][]string) []finding.SeverityWrite {
+	out := make([]finding.SeverityWrite, 0, len(groups))
+	for sev, ids := range groups {
+		out = append(out, finding.SeverityWrite{IDs: ids, Severity: sev})
+	}
+	return out
+}
+
+// planStatus decides the analysis-status half of one finding against the
+// policy currently elected for it (ok reports whether any apply-mode policy
+// is elected), updating f and m exactly as a direct SetStatus call would.
+// It returns whether a write happened. The decision is pure (no I/O): every
+// write it calls for is recorded into revert/claim (grouped by
+// statusGroupKey) for evaluate to apply as a handful of batched UPDATEs,
+// instead of calling SetStatus once per finding.
 //
 // Three outcomes, mirroring an expired triage exception reopening a finding:
 //   - still claimed by the same policy at the same target: no-op.
@@ -205,7 +297,8 @@ func (s *Service) evaluate(ctx context.Context, projectID string, findings []fin
 //     its target state changed): revert to the status recorded before we
 //     touched it, then — in the same pass — claim fresh if a (possibly
 //     different) policy now wants something else.
-func (s *Service) reconcileStatus(ctx context.Context, f *finding.Finding, elected Policy, ok bool, m *Match) (bool, error) {
+func planStatus(f *finding.Finding, elected Policy, ok bool, m *Match,
+	revert, claim map[statusGroupKey][]string) bool {
 	wantStatus, want := "", false
 	if ok && elected.Analysis != nil {
 		if st, has := elected.Analysis.State.Status(); has {
@@ -217,10 +310,10 @@ func (s *Service) reconcileStatus(ctx context.Context, f *finding.Finding, elect
 		if string(f.Status) != m.AppliedStatus {
 			// Overturned since we set it. Abandon the claim; leave it alone.
 			m.AppliedStatus, m.PriorStatus = "", ""
-			return false, nil
+			return false
 		}
 		if want && ok && elected.ID == m.PolicyID && wantStatus == m.AppliedStatus {
-			return false, nil // still claimed, nothing changed
+			return false // still claimed, nothing changed
 		}
 		// No longer elected at this target: revert, then maybe reclaim.
 		prior := domain.FindingStatus(m.PriorStatus)
@@ -229,28 +322,22 @@ func (s *Service) reconcileStatus(ctx context.Context, f *finding.Finding, elect
 		}
 		changed := false
 		if f.Status != prior {
-			if _, err := s.findings.SetStatus(ctx, f.ID, finding.Triage{
-				Status: prior, Actor: policyActor(m.PolicyName),
-				Reason: "vulnerability policy no longer applies: " + m.PolicyName,
-			}); err != nil {
-				return false, err
-			}
+			key := statusGroupKey{status: prior, actor: policyActor(m.PolicyName),
+				reason: "vulnerability policy no longer applies: " + m.PolicyName}
+			revert[key] = append(revert[key], f.ID)
 			f.Status = prior
 			changed = true
 		}
 		m.AppliedStatus, m.PriorStatus = "", ""
 		if want && isClaimable(f.Status) && string(f.Status) != wantStatus {
 			priorNow := f.Status
-			if _, err := s.findings.SetStatus(ctx, f.ID, finding.Triage{
-				Status: domain.FindingStatus(wantStatus), Actor: policyActor(elected.Name), Reason: reasonFor(elected),
-				VexJustification: vexJustificationFor(elected),
-			}); err != nil {
-				return changed, err
-			}
+			key := statusGroupKey{status: domain.FindingStatus(wantStatus), actor: policyActor(elected.Name),
+				reason: reasonFor(elected), vexJustification: vexJustificationFor(elected)}
+			claim[key] = append(claim[key], f.ID)
 			m.AppliedStatus, m.PriorStatus, m.PolicyID, m.PolicyName = wantStatus, string(priorNow), elected.ID, elected.Name
-			return true, nil
+			return true
 		}
-		return changed, nil
+		return changed
 	}
 
 	// No existing claim: claim fresh only out of the live backlog, and only
@@ -258,16 +345,13 @@ func (s *Service) reconcileStatus(ctx context.Context, f *finding.Finding, elect
 	// isn't ours to track or later revert).
 	if want && isClaimable(f.Status) && string(f.Status) != wantStatus {
 		prior := f.Status
-		if _, err := s.findings.SetStatus(ctx, f.ID, finding.Triage{
-			Status: domain.FindingStatus(wantStatus), Actor: policyActor(elected.Name), Reason: reasonFor(elected),
-			VexJustification: vexJustificationFor(elected),
-		}); err != nil {
-			return false, err
-		}
+		key := statusGroupKey{status: domain.FindingStatus(wantStatus), actor: policyActor(elected.Name),
+			reason: reasonFor(elected), vexJustification: vexJustificationFor(elected)}
+		claim[key] = append(claim[key], f.ID)
 		m.AppliedStatus, m.PriorStatus, m.PolicyID, m.PolicyName = wantStatus, string(prior), elected.ID, elected.Name
-		return true, nil
+		return true
 	}
-	return false, nil
+	return false
 }
 
 // isClaimable reports whether a finding is in the live backlog a policy may
@@ -295,62 +379,64 @@ func vexJustificationFor(p Policy) domain.VexJustification {
 	return ""
 }
 
-// reconcileSeverity is reconcileStatus for the rating half. It leans on
-// finding.Repository.SetSeverity's own guard (never overwrites a
-// severity_manual finding) for overturn-safety, rather than duplicating that
-// check here.
-func (s *Service) reconcileSeverity(ctx context.Context, f *finding.Finding, elected Policy, ok bool, m *Match) (bool, error) {
+// planSeverity is planStatus for the rating half. It leans on the
+// already-loaded f.SeverityManual to predict SetSeverity's own guard (never
+// overwrites a severity a person set) instead of a round trip: neither this
+// evaluation nor its batched write ever changes severity_manual, so the
+// prediction and the deferred UPDATE's WHERE clause can't disagree.
+func planSeverity(f *finding.Finding, elected Policy, ok bool, m *Match,
+	revert, claim map[domain.Severity][]string) bool {
 	want := ""
 	if ok && elected.Rating != nil {
 		want = string(elected.Rating.Severity)
 	}
 
-	if m.AppliedSeverity != "" { //nolint:nestif // revert bookkeeping for a severity effect, mirrored by the status branch
+	// write records target in group for evaluate to apply as one batched
+	// UPDATE, and predicts whether it will actually take effect — updating
+	// f.Severity to match, mirroring SetSeverity's return value without the
+	// round trip.
+	write := func(target domain.Severity, group map[domain.Severity][]string) bool {
+		group[target] = append(group[target], f.ID)
+		if f.SeverityManual {
+			return false
+		}
+		f.Severity = target
+		return true
+	}
+
+	if m.AppliedSeverity != "" {
 		if string(f.Severity) != m.AppliedSeverity {
 			// Changed since we set it (a manual edit sets severity_manual,
-			// which also makes every SetSeverity below a no-op).
+			// which also makes every batched severity write below a no-op).
 			m.AppliedSeverity, m.PriorSeverity = "", ""
-			return false, nil
+			return false
 		}
 		if want != "" && ok && elected.ID == m.PolicyID && want == m.AppliedSeverity {
-			return false, nil
+			return false
 		}
 		changed := false
 		if prior := domain.Severity(m.PriorSeverity); prior != "" && f.Severity != prior {
-			nf, err := s.findings.SetSeverity(ctx, f.ID, prior)
-			if err != nil {
-				return false, err
-			}
-			f.Severity = nf.Severity
-			changed = f.Severity == prior
+			changed = write(prior, revert)
 		}
 		m.AppliedSeverity, m.PriorSeverity = "", ""
 		if want != "" && f.Severity != domain.Severity(want) {
 			priorNow := f.Severity
-			nf, err := s.findings.SetSeverity(ctx, f.ID, domain.Severity(want))
-			if err != nil {
-				return changed, err
-			}
-			if nf.Severity == domain.Severity(want) {
+			if write(domain.Severity(want), claim) {
 				m.AppliedSeverity, m.PriorSeverity, m.PolicyID, m.PolicyName = want, string(priorNow), elected.ID, elected.Name
-				return true, nil
+				return true
 			}
 		}
-		return changed, nil
+		return changed
 	}
 
 	if want != "" && f.Severity != domain.Severity(want) {
 		prior := f.Severity
-		nf, err := s.findings.SetSeverity(ctx, f.ID, domain.Severity(want))
-		if err != nil {
-			return false, err
-		}
-		if nf.Severity == domain.Severity(want) {
+		if write(domain.Severity(want), claim) {
 			m.AppliedSeverity, m.PriorSeverity, m.PolicyID, m.PolicyName = want, string(prior), elected.ID, elected.Name
-			return true, nil
+			return true
 		}
 	}
-	return false, nil
+	return false
 }
 
 // reasonFor is the human-readable rationale recorded on a finding a policy
