@@ -256,19 +256,38 @@ func workloadsFrom(assets []caiAsset) []deploy.Workload {
 	return out
 }
 
-// workloadOf names the controller a pod belongs to: a ReplicaSet with the
-// Deployment's pod-template-hash is that Deployment.
+// A CronJob names each run's Job <cronjob>-<scheduled time in minutes>.
+var cronJobRunRe = regexp.MustCompile(`^(.+)-[0-9]{8,}$`)
+
+// workloadOf names the long-lived controller a pod belongs to, so a
+// workload's asset outlives its pods and runs: a ReplicaSet with the
+// Deployment's pod-template-hash is that Deployment, a CronJob's run is the
+// CronJob, a static pod's mirror (owned by its node, named <pod>-<node>) is
+// the static pod. Any other controller (an operator's custom resource, such
+// as CI runners that make one object per job) counts as one workload per
+// namespace and kind ("*"), never one per run.
 func workloadOf(m k8sMeta) (kind, name string) {
 	if len(m.OwnerReferences) == 0 {
 		return "Pod", m.Name
 	}
 	o := m.OwnerReferences[0]
-	if o.Kind == "ReplicaSet" {
+	switch o.Kind {
+	case "ReplicaSet":
 		if h := m.Labels["pod-template-hash"]; h != "" && strings.HasSuffix(o.Name, "-"+h) {
 			return "Deployment", strings.TrimSuffix(o.Name, "-"+h)
 		}
+		return o.Kind, o.Name
+	case "Job":
+		if run := cronJobRunRe.FindStringSubmatch(o.Name); run != nil {
+			return "CronJob", run[1]
+		}
+		return o.Kind, o.Name
+	case "Node":
+		return "StaticPod", strings.TrimSuffix(m.Name, "-"+o.Name)
+	case "StatefulSet", "DaemonSet", "ReplicationController":
+		return o.Kind, o.Name
 	}
-	return o.Kind, o.Name
+	return o.Kind, "*"
 }
 
 // imageOf is the build a container runs: imageID names it by digest

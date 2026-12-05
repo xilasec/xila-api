@@ -71,6 +71,16 @@ func TestWorkloadsFrom(t *testing.T) {
 
 		gkeAsset(t, "k8s.io/Pod", "ops", "pods/migrate", gkePod("migrate", "migrate-1", "Job", "", nil,
 			"us-east1-docker.pkg.dev/acme-prod/apps/api@"+gkeDigestA)),
+		// A CronJob's run is the CronJob; a static pod's mirror is the static
+		// pod; a custom controller's per-job objects are one workload.
+		gkeAsset(t, "k8s.io/Pod", "ops", "pods/backup-29012345-q", gkePod("backup-29012345-q", "backup-29012345", "Job", "", nil,
+			"us-east1-docker.pkg.dev/acme-prod/apps/api@"+gkeDigestA)),
+		gkeAsset(t, "k8s.io/Pod", "kube-system", "pods/proxy-node-1", gkePod("proxy-node-1", "node-1", "Node", "", nil,
+			"us-east1-docker.pkg.dev/acme-prod/apps/web@"+gkeDigestB)),
+		gkeAsset(t, "k8s.io/Pod", "ci", "pods/runner-abcde", gkePod("runner-abcde", "set-x7k2p-runner-abcde", "EphemeralRunner", "", nil,
+			"us-east1-docker.pkg.dev/acme-prod/apps/web@"+gkeDigestB)),
+		gkeAsset(t, "k8s.io/Pod", "ci", "pods/runner-fghij", gkePod("runner-fghij", "set-x7k2p-runner-fghij", "EphemeralRunner", "", nil,
+			"us-east1-docker.pkg.dev/acme-prod/apps/web@"+gkeDigestB)),
 		// A pod still pulling its image (no digest yet) runs nothing known.
 		gkeAsset(t, "k8s.io/Pod", "ops", "pods/pending", gkePod("pending", "", "", "", nil, "")),
 		// Not a Kubernetes object.
@@ -92,10 +102,13 @@ func TestWorkloadsFrom(t *testing.T) {
 		exposure domain.Exposure
 		images   int
 	}{
-		c + "shop/Deployment/api":  {domain.ExposureInternet, 1}, // two pods, one build
-		c + "shop/StatefulSet/web": {domain.ExposureInternet, 1},
-		c + "ops/StatefulSet/db":   {domain.ExposureInternal, 1},
-		c + "ops/Job/migrate-1":    {domain.ExposureUnknown, 1},
+		c + "shop/Deployment/api":         {domain.ExposureInternet, 1}, // two pods, one build
+		c + "shop/StatefulSet/web":        {domain.ExposureInternet, 1},
+		c + "ops/StatefulSet/db":          {domain.ExposureInternal, 1},
+		c + "ops/Job/migrate-1":           {domain.ExposureUnknown, 1},
+		c + "ops/CronJob/backup":          {domain.ExposureUnknown, 1},
+		c + "kube-system/StaticPod/proxy": {domain.ExposureUnknown, 1},
+		c + "ci/EphemeralRunner/*":        {domain.ExposureUnknown, 1}, // two runs, one workload
 	}
 	if len(got) != len(want) {
 		t.Fatalf("workloads = %v, want %v", got, want)

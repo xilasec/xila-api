@@ -9,9 +9,9 @@ package deploy
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -32,9 +32,11 @@ type Image struct {
 type Workload struct {
 	Cluster   string // gke:<project>/<location>/<cluster>
 	Namespace string
-	Kind      string // Deployment, StatefulSet, DaemonSet, Job, Pod
-	Name      string
-	Images    []Image
+	Kind      string // Deployment, StatefulSet, DaemonSet, CronJob, Job, StaticPod, Pod, or a custom controller's kind
+	// Name is the controller's; "*" for a custom controller, whose objects
+	// may come and go per run and count as one workload per namespace.
+	Name   string
+	Images []Image
 	// Exposure is how the workload is reachable (a LoadBalancer service or an
 	// ingress: internet; another service: internal; "" = unknown) and why.
 	Exposure       domain.Exposure
@@ -55,7 +57,6 @@ type Result struct {
 
 type assetStore interface {
 	ResolveIdentities(ctx context.Context, projectID string, ids []assetkey.Identity) ([]assetkey.Resolved, error)
-	CreateRelation(ctx context.Context, rel asset.Relation) (asset.Relation, error)
 	RaiseExposure(ctx context.Context, id string, e domain.Exposure, reason string) (bool, error)
 }
 
@@ -99,10 +100,22 @@ func (r *running) add(w Workload, img Image) {
 	}
 }
 
+// pull is what one Apply has recorded so far: the workload assets it saw
+// and the deployed_as relations that are current. What the connector
+// recorded before and isn't here any more is removed at the end.
+type pull struct {
+	connectorID string
+	started     time.Time // workload assets created since are this pull's
+	workloads   []string
+	relFrom     []string
+	relTo       []string
+}
+
 // record writes what one image asset runs: its deployed builds, a
 // kubernetes asset per workload (deployed_as) with its exposure, and the
 // image's exposure. It returns the projects whose priorities moved.
-func (s *Service) record(ctx context.Context, connectorID string, h holder, r *running) ([]string, error) {
+func (s *Service) record(ctx context.Context, p *pull, h holder, r *running) ([]string, error) {
+	connectorID := p.connectorID
 	slices.Sort(r.digests)
 	if _, err := s.db.Exec(ctx, `
 		UPDATE assets SET deployed_digests = $2, deployed_source = $3, deployed_at = now()
@@ -118,11 +131,28 @@ func (s *Service) record(ctx context.Context, connectorID string, h holder, r *r
 	if err != nil {
 		return nil, fmt.Errorf("workload assets: %w", err)
 	}
+	workloadIDs := make([]string, len(resolved))
+	for i, a := range resolved {
+		workloadIDs[i] = a.ID
+		p.relFrom, p.relTo = append(p.relFrom, h.asset), append(p.relTo, a.ID)
+	}
+	p.workloads = append(p.workloads, workloadIDs...)
+	// The workload assets this pull created are the connector's to remove.
+	if _, err := s.db.Exec(ctx, `
+		UPDATE assets SET deployed_source = $2
+		WHERE id = ANY($1::uuid[]) AND type = 'kubernetes' AND deployed_source IS NULL AND created_at >= $3`,
+		workloadIDs, connectorID, p.started); err != nil {
+		return nil, fmt.Errorf("claim workload assets: %w", err)
+	}
+	// One statement for every relation; one a person already made stays theirs.
+	if _, err := s.db.Exec(ctx, `
+		INSERT INTO asset_relations (from_asset_id, to_asset_id, kind, deployed_source)
+		SELECT $1, w, $3, $4 FROM unnest($2::uuid[]) AS w
+		ON CONFLICT (from_asset_id, to_asset_id, kind) DO NOTHING`,
+		h.asset, workloadIDs, asset.DeployedAs, connectorID); err != nil {
+		return nil, fmt.Errorf("deployed_as relations: %w", err)
+	}
 	for i, w := range r.workloads {
-		if _, err := s.assets.CreateRelation(ctx, asset.Relation{FromAssetID: h.asset, ToAssetID: resolved[i].ID, Kind: asset.DeployedAs}); err != nil &&
-			!errors.Is(err, asset.ErrRelationDuplicate) {
-			return nil, fmt.Errorf("deployed_as relation: %w", err)
-		}
 		if w.Exposure != domain.ExposureUnknown {
 			if _, err := s.assets.RaiseExposure(ctx, resolved[i].ID, w.Exposure, w.ExposureReason); err != nil {
 				return nil, err
@@ -146,9 +176,15 @@ func (s *Service) record(ctx context.Context, connectorID string, h holder, r *r
 // Apply records a complete inventory read by one connector (of project
 // projectID): every image asset of the project's organization holding a
 // running build gets its deployed builds, a kubernetes asset per workload it
-// runs in (deployed_as), and the workloads' exposure; images this connector
-// saw running before and no longer does lose their deployed builds.
+// runs in (deployed_as), and the workloads' exposure. What this connector
+// recorded before and no longer sees goes: images lose their deployed builds,
+// its deployed_as relations are removed, and so are the workload assets it
+// created that nothing else holds.
 func (s *Service) Apply(ctx context.Context, connectorID, projectID string, workloads []Workload) (Result, error) {
+	p := &pull{connectorID: connectorID}
+	if err := s.db.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&p.started); err != nil {
+		return Result{}, fmt.Errorf("deploy clock: %w", err)
+	}
 	var keys []string
 	for _, w := range workloads {
 		for _, img := range w.Images {
@@ -192,7 +228,7 @@ func (s *Service) Apply(ctx context.Context, connectorID, projectID string, work
 	for h, r := range byAsset {
 		projects[h.project] = true
 		seen = append(seen, h.asset)
-		moved, err := s.record(ctx, connectorID, h, r)
+		moved, err := s.record(ctx, p, h, r)
 		if err != nil {
 			return Result{}, err
 		}
@@ -211,8 +247,37 @@ func (s *Service) Apply(ctx context.Context, connectorID, projectID string, work
 		WHERE deployed_source = $1 AND deployed_digests <> '{}' AND NOT (id = ANY(coalesce($2::uuid[], '{}')))`, connectorID, seen); err != nil {
 		return Result{}, fmt.Errorf("clear builds no longer running: %w", err)
 	}
+	if err := s.removeGone(ctx, p); err != nil {
+		return Result{}, err
+	}
 	res.Projects = len(projects)
 	return res, nil
+}
+
+// removeGone deletes the connector's deployed_as relations this pull didn't
+// record, then the workload assets it created that this pull didn't see and
+// that nothing else holds: no findings or scans on them, and no relation
+// left (a person's, or another connector's).
+func (s *Service) removeGone(ctx context.Context, p *pull) error {
+	if _, err := s.db.Exec(ctx, `
+		DELETE FROM asset_relations r
+		WHERE r.deployed_source = $1
+		  AND NOT EXISTS (SELECT 1 FROM unnest($2::uuid[], $3::uuid[]) AS cur(f, t)
+		                  WHERE cur.f = r.from_asset_id AND cur.t = r.to_asset_id)`,
+		p.connectorID, p.relFrom, p.relTo); err != nil {
+		return fmt.Errorf("remove relations no longer deployed: %w", err)
+	}
+	if _, err := s.db.Exec(ctx, `
+		DELETE FROM assets a
+		WHERE a.deployed_source = $1 AND a.type = 'kubernetes'
+		  AND NOT (a.id = ANY(coalesce($2::uuid[], '{}')))
+		  AND NOT EXISTS (SELECT 1 FROM findings f WHERE f.asset_id = a.id)
+		  AND NOT EXISTS (SELECT 1 FROM scans sc WHERE sc.asset_id = a.id)
+		  AND NOT EXISTS (SELECT 1 FROM asset_relations r WHERE r.from_asset_id = a.id OR r.to_asset_id = a.id)`,
+		p.connectorID, p.workloads); err != nil {
+		return fmt.Errorf("remove workloads gone: %w", err)
+	}
+	return nil
 }
 
 // holders maps each key to the image assets holding it in the live projects

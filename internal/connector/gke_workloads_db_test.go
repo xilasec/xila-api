@@ -78,7 +78,8 @@ func gkeTrivyReport() string {
 // for the Deployment the image is deployed_as, and the LoadBalancer's
 // exposure, which re-ranks the image's findings. Another organization's copy
 // of the image is untouched. When the Deployment is gone, the next pull
-// clears the running build.
+// clears the running build and removes the workload asset it created; a
+// relation a person made stays.
 func TestGKEWorkloadsPull(t *testing.T) {
 	pool := pgtest.Pool(t)
 	ctx := context.Background()
@@ -160,11 +161,25 @@ func TestGKEWorkloadsPull(t *testing.T) {
 		t.Errorf("other org's image: deployed %v, exposure %v; want untouched", fd, fe)
 	}
 
+	var manual string
+	if err := pool.QueryRow(ctx, `WITH a AS (INSERT INTO assets (project_id, type, identifier, name) VALUES ($1, 'kubernetes', 'by-hand', 'by-hand') RETURNING id)
+		INSERT INTO asset_relations (from_asset_id, to_asset_id, kind) SELECT $2, id, 'deployed_as' FROM a RETURNING to_asset_id`, api, imgID).Scan(&manual); err != nil {
+		t.Fatal(err)
+	}
+
 	running.Store(false)
 	if _, err := svc.Pull(ctx, cloud, c.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, deployed, _ := image(api); len(deployed) != 0 {
 		t.Errorf("deployed after the workload is gone = %v, want none", deployed)
+	}
+	var workloads, relations int
+	if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM assets WHERE type = 'kubernetes' AND id <> $1),
+		(SELECT count(*) FROM asset_relations WHERE to_asset_id = $1)`, manual).Scan(&workloads, &relations); err != nil {
+		t.Fatal(err)
+	}
+	if workloads != 0 || relations != 1 {
+		t.Errorf("after the workload is gone: %d workload assets, hand-made relation count %d; want 0 and 1", workloads, relations)
 	}
 }
