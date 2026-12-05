@@ -1041,7 +1041,10 @@ account key as its stored credential: other Google credential files (an
 external account's) name a local file or URL as their source, which a project
 owner must not choose on the server. With no key, it uses the server's own
 Application Default Credentials (GKE workload identity, the metadata server);
-the identity needs Security Center Findings Viewer on the scope.
+the identity needs Security Center Findings Viewer on the scope. With a person's
+credentials (`gcloud auth application-default login`), API calls bill to the
+credentials file's quota project, or `GOOGLE_CLOUD_QUOTA_PROJECT`; Google
+refuses them without one.
 
 Auto-triage rules (noise reduction): persistent rules (*conditions → action*)
 that run automatically on every ingest and across the existing backlog, so
