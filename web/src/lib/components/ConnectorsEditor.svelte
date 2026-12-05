@@ -138,7 +138,8 @@
 			remoteHint: 'conn.gkeRemoteHint',
 			tokenHint: 'conn.gkeTokenHint',
 			tokenOptional: true,
-			tokenMultiline: true
+			tokenMultiline: true,
+			urlOptional: true
 		},
 		{
 			id: 'trivy-operator',
