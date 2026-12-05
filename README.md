@@ -975,6 +975,15 @@ Remediation tab (proposals and actions, expandable to their findings); the
 portfolio list is under Remediation in the nav. The fix plan endpoints still
 list package upgrades (distro packages included, as individual upgrades).
 
+Every change (fix plan upgrade, proposal, root cause) says where it applies:
+`locations` lists each asset it touches (an image, a host, a cloud resource;
+none for the project's own repository) with the file there (the manifest, or
+the scanner's target inside an image), the findings it closes there, and, for
+an image a cluster runs, the workloads running it (`running_in`, from the GKE
+connector's `deployed_as` relations). `repo_url` is the project's repository.
+The UI shows the first locations in the row and the full list when it is
+expanded.
+
 Root causes (`internal/rootcause`): the same package upgrade, base-image
 rebuild or rule fix needed in more than one project is one row instead of one
 per project, merging `fixplan.Changes` over every project you can see, with no

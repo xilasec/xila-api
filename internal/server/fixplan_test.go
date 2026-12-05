@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -28,7 +29,8 @@ func TestFixPlan(t *testing.T) {
 	_, teamBody := req(t, app, http.MethodPost, "/api/v1/orgs/"+orgID+"/teams", lead, `{"slug":"core","name":"Core"}`)
 	teamID, _ := teamBody["id"].(string)
 	project := func(slug string) string {
-		_, p := req(t, app, http.MethodPost, "/api/v1/teams/"+teamID+"/projects", lead, `{"slug":"`+slug+`","name":"`+slug+`"}`)
+		_, p := req(t, app, http.MethodPost, "/api/v1/teams/"+teamID+"/projects", lead,
+			`{"slug":"`+slug+`","name":"`+slug+`","repo_url":"https://github.com/acme/`+slug+`"}`)
 		id, _ := p["id"].(string)
 		if resp, body := req(t, app, http.MethodPost, "/api/v1/projects/"+id+"/scans?scanner=trivy", lead, fixPlanTrivy); resp.StatusCode != http.StatusCreated {
 			t.Fatalf("upload = %d %v", resp.StatusCode, body)
@@ -57,6 +59,11 @@ func TestFixPlan(t *testing.T) {
 	if p, _ := plan["pagination"].(map[string]any); p["has_more"] != false {
 		t.Errorf("pagination = %v", plan["pagination"])
 	}
+	// Where: the repository's pom.xml (no asset), with the project's repo.
+	if locs, _ := top["locations"].([]any); len(locs) != 1 || locs[0].(map[string]any)["file_path"] != "pom.xml" ||
+		locs[0].(map[string]any)["asset_id"] != nil || top["repo_url"] != "https://github.com/acme/web" {
+		t.Errorf("log4j locations = %v, repo %v; want pom.xml in the repository", top["locations"], top["repo_url"])
+	}
 	if _, paged := req(t, app, http.MethodGet, "/api/v1/projects/"+web+"/fix-plan?limit=1", viewer, ""); len(paged["fixes"].([]any)) != 1 ||
 		paged["pagination"].(map[string]any)["has_more"] != true {
 		t.Errorf("paged fix plan = %v", paged)
@@ -71,10 +78,51 @@ func TestFixPlan(t *testing.T) {
 		t.Errorf("after a false positive, log4j fix = %v, want 2.15.0 closing 1", top)
 	}
 
+	// The same jackson version in the project's image (inside the image, at
+	// the app's jar), which a cluster runs: one upgrade, two locations, the
+	// image's with its workload.
+	const image = "us-east1-docker.pkg.dev/acme-prod/apps/web"
+	const jar = "app/lib/jackson-databind-2.12.1.jar"
+	imageReport := strings.Replace(fixPlanTrivy, `"Target":"pom.xml"`, `"Target":"`+jar+`"`, 1)
+	if resp, body := req(t, app, http.MethodPost, "/api/v1/projects/"+web+"/scans?scanner=trivy&asset="+image, lead, imageReport); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("image upload = %d %v", resp.StatusCode, body)
+	}
+	_, assets := req(t, app, http.MethodGet, "/api/v1/projects/"+web+"/assets", lead, "")
+	imageID := ""
+	for _, a := range assets["assets"].([]any) {
+		if a := a.(map[string]any); a["identifier"] == image {
+			imageID, _ = a["id"].(string)
+		}
+	}
+	_, workload := req(t, app, http.MethodPost, "/api/v1/projects/"+web+"/assets", lead,
+		`{"name":"web","type":"kubernetes","identifier":"gke:acme-prod/us-central1/main/shop/Deployment/web"}`)
+	if resp, body := req(t, app, http.MethodPost, "/api/v1/assets/"+imageID+"/relations", lead,
+		`{"from_asset_id":"`+imageID+`","to_asset_id":"`+workload["id"].(string)+`","kind":"deployed_as"}`); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("deployed_as = %d %v", resp.StatusCode, body)
+	}
+	_, plan = req(t, app, http.MethodGet, "/api/v1/projects/"+web+"/fix-plan", viewer, "")
+	for _, f := range plan["fixes"].([]any) {
+		f := f.(map[string]any)
+		if f["installed"] != "2.12.1" {
+			continue
+		}
+		locs, _ := f["locations"].([]any)
+		var onImage map[string]any
+		for _, l := range locs {
+			if l := l.(map[string]any); l["asset"] == image {
+				onImage = l
+			}
+		}
+		if len(locs) != 2 || onImage == nil || onImage["asset_type"] != "container_image" || onImage["file_path"] != jar ||
+			len(onImage["running_in"].([]any)) != 1 {
+			t.Errorf("jackson locations = %v, want the repository and the image running in one workload", locs)
+		}
+	}
+
 	// Portfolio: the lead sees both projects; the viewer only web.
 	_, all := req(t, app, http.MethodGet, "/api/v1/fix-plan", lead, "")
 	if n := len(all["fixes"].([]any)); n != 4 {
-		t.Errorf("lead's portfolio fix plan has %d rows, want 4 (2 per project)", n)
+		t.Errorf("lead's portfolio fix plan has %d rows, want 4 (2 per project; the image adds locations, not rows)", n)
 	}
 	_, mine := req(t, app, http.MethodGet, "/api/v1/fix-plan", viewer, "")
 	for _, f := range mine["fixes"].([]any) {

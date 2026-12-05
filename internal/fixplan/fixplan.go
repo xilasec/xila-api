@@ -65,6 +65,11 @@ type Change struct {
 	FilePath  string `json:"file_path,omitempty"`
 	Resource  string `json:"resource,omitempty"`
 	RuleID    string `json:"rule_id,omitempty"`
+	// RepoURL is the project's repository: where a location without an asset
+	// is.
+	RepoURL string `json:"repo_url,omitempty"`
+	// Locations are where the change applies, most findings first.
+	Locations []Location `json:"locations"`
 	// What it closes.
 	Closes          int                     `json:"closes"`
 	BySeverity      map[domain.Severity]int `json:"by_severity"`
@@ -73,6 +78,24 @@ type Change struct {
 	KEV             int                     `json:"kev"`
 	MaxEPSS         *float64                `json:"max_epss"`
 	FindingIDs      []string                `json:"finding_ids"`
+}
+
+// Location is one place a change applies: an asset (an image, a host, a
+// cloud resource; none for the project itself, such as its repository) and
+// the file there (a manifest, or the scanner's target inside an image), with
+// the findings the change closes in it. RunningIn lists the workloads running
+// the asset, for an image a cluster runs.
+type Location struct {
+	AssetID   string   `json:"asset_id,omitempty"`
+	AssetType string   `json:"asset_type,omitempty"`
+	Asset     string   `json:"asset,omitempty"`
+	FilePath  string   `json:"file_path,omitempty"`
+	Findings  int      `json:"findings"`
+	RunningIn []string `json:"running_in,omitempty"`
+	// The project, set where changes of several projects merge (RootCauses).
+	ProjectID   string `json:"project_id,omitempty"`
+	ProjectName string `json:"project_name,omitempty"`
+	RepoURL     string `json:"repo_url,omitempty"`
 }
 
 // Options tune the grouping.
@@ -108,6 +131,7 @@ func Changes(cands []finding.FixCandidate, opts Options) ([]Change, NoFix) {
 		key     string
 	}
 	groups := map[gkey]*Change{}
+	locations := map[gkey]map[[2]string]int{} // (asset, file) -> index in its group's Locations
 	var order []gkey
 	noFix := NoFix{BySeverity: map[domain.Severity]int{}}
 	noFixPkgs := map[[4]string]bool{}
@@ -170,9 +194,19 @@ func Changes(cands []finding.FixCandidate, opts Options) ([]Change, NoFix) {
 		g, ok := groups[k]
 		if !ok {
 			ch.ProjectID, ch.ProjectName, ch.BySeverity = c.ProjectID, c.ProjectName, map[domain.Severity]int{}
+			ch.RepoURL = c.RepoURL
 			g = &ch
 			groups[k] = g
+			locations[k] = map[[2]string]int{}
 			order = append(order, k)
+		}
+		lk := [2]string{c.AssetID, c.FilePath}
+		if i, seen := locations[k][lk]; seen {
+			g.Locations[i].Findings++
+		} else {
+			locations[k][lk] = len(g.Locations)
+			g.Locations = append(g.Locations, Location{AssetID: c.AssetID, AssetType: c.AssetType, Asset: c.Asset,
+				FilePath: c.FilePath, Findings: 1, RunningIn: c.RunningIn})
 		}
 		// One upgrade has to fix every finding on this version: the highest of
 		// their individual minimal fixes.
@@ -196,7 +230,9 @@ func Changes(cands []finding.FixCandidate, opts Options) ([]Change, NoFix) {
 	noFix.Packages = len(noFixPkgs)
 	out := make([]Change, 0, len(order))
 	for _, k := range order {
-		out = append(out, *groups[k])
+		g := groups[k]
+		sortLocations(g.Locations)
+		out = append(out, *g)
 	}
 	slices.SortStableFunc(out, func(a, b Change) int {
 		if c := cmp.Compare(b.PriorityRemoved, a.PriorityRemoved); c != 0 {
@@ -208,6 +244,14 @@ func Changes(cands []finding.FixCandidate, opts Options) ([]Change, NoFix) {
 		return cmp.Compare(a.Title, b.Title)
 	})
 	return out, noFix
+}
+
+// sortLocations orders locations most findings first, then by asset and file.
+func sortLocations(ls []Location) {
+	slices.SortStableFunc(ls, func(a, b Location) int {
+		return cmp.Or(cmp.Compare(b.Findings, a.Findings), cmp.Compare(a.ProjectName, b.ProjectName),
+			cmp.Compare(a.Asset, b.Asset), cmp.Compare(a.FilePath, b.FilePath))
+	})
 }
 
 // Fix is one upgrade: a package version in a project, its target, and what it
@@ -227,6 +271,9 @@ type Fix struct {
 	MaxEPSS         *float64                `json:"max_epss"`
 	Direct          *bool                   `json:"direct"` // nil: no SBOM graph
 	FindingIDs      []string                `json:"finding_ids"`
+	// Where to upgrade (Change.Locations) and the project's repository.
+	RepoURL   string     `json:"repo_url,omitempty"`
+	Locations []Location `json:"locations"`
 }
 
 // NoFix counts the live package findings no published version fixes (no fixed
@@ -249,7 +296,7 @@ func Plan(cands []finding.FixCandidate) ([]Fix, NoFix) {
 		fixes = append(fixes, Fix{ProjectID: c.ProjectID, ProjectName: c.ProjectName, Package: c.Package, Purl: c.Purl,
 			Ecosystem: c.Ecosystem, Installed: c.Installed, UpgradeTo: c.Target, Closes: c.Closes,
 			BySeverity: c.BySeverity, PriorityRemoved: c.PriorityRemoved, KEV: c.KEV, MaxEPSS: c.MaxEPSS,
-			Direct: c.Direct, FindingIDs: c.FindingIDs})
+			Direct: c.Direct, FindingIDs: c.FindingIDs, RepoURL: c.RepoURL, Locations: c.Locations})
 	}
 	return fixes, noFix
 }
