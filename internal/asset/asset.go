@@ -40,9 +40,12 @@ type Asset struct {
 	ExposureReason    string           `json:"exposure_reason"`
 	ExposureUpdatedAt *time.Time       `json:"exposure_updated_at"`
 	// Custom holds the asset's custom-field values (internal/customfield).
-	Custom    map[string]any `json:"custom"`
-	CreatedAt time.Time      `json:"created_at"`
-	UpdatedAt time.Time      `json:"updated_at"`
+	Custom map[string]any `json:"custom"`
+	// CurrentDigests are the digests of the image build its latest image
+	// scan saw; a registry's report counts only for these builds.
+	CurrentDigests []string  `json:"current_digests"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 	// RiskScore, TotalOpen and OpenBySeverity are the asset's open, non-duplicate,
 	// default-version findings: same weighted formula as the project risk score
 	// (severity weight × count, scaled by the project's business criticality),
@@ -70,12 +73,12 @@ func NewRepository(db *pgxpool.Pool) *Repository {
 }
 
 const assetColumns = `id, project_id, type, name, identifier, metadata,
-	exposure, exposure_source, exposure_reason, exposure_updated_at, custom, created_at, updated_at`
+	exposure, exposure_source, exposure_reason, exposure_updated_at, custom, current_digests, created_at, updated_at`
 
 func scanAsset(row pgx.Row) (Asset, error) {
 	var a Asset
 	err := row.Scan(&a.ID, &a.ProjectID, &a.Type, &a.Name, &a.Identifier, &a.Metadata,
-		&a.Exposure, &a.ExposureSource, &a.ExposureReason, &a.ExposureUpdatedAt, &a.Custom, &a.CreatedAt, &a.UpdatedAt)
+		&a.Exposure, &a.ExposureSource, &a.ExposureReason, &a.ExposureUpdatedAt, &a.Custom, &a.CurrentDigests, &a.CreatedAt, &a.UpdatedAt)
 	return a, err
 }
 
@@ -101,6 +104,9 @@ func (r *Repository) Create(ctx context.Context, a Asset) (Asset, error) {
 	}
 	if err != nil {
 		return Asset{}, fmt.Errorf("insert asset: %w", err)
+	}
+	if err := r.rekey(ctx, out); err != nil {
+		return Asset{}, err
 	}
 	return out, nil
 }
@@ -258,6 +264,11 @@ func (r *Repository) Update(ctx context.Context, id string, name, identifier *st
 	if err != nil {
 		return Asset{}, fmt.Errorf("update asset: %w", err)
 	}
+	if identifier != nil {
+		if err := r.rekey(ctx, a); err != nil {
+			return Asset{}, err
+		}
+	}
 	return a, nil
 }
 
@@ -313,43 +324,4 @@ func (r *Repository) RaiseExposure(ctx context.Context, id string, e domain.Expo
 		return false, fmt.Errorf("raise exposure: %w", err)
 	}
 	return tag.RowsAffected() > 0, nil
-}
-
-// ResolveHosts returns the id of the project's host asset for each name
-// (identifier = name), creating the missing ones. Existing rows aren't
-// rewritten: a rescan of the same network touches nothing here.
-func (r *Repository) ResolveHosts(ctx context.Context, projectID string, hosts []string) (map[string]string, error) {
-	return r.Resolve(ctx, projectID, domain.AssetHost, hosts)
-}
-
-// Resolve returns the id of the project's asset of type t for each identifier
-// (a new asset is named after its identifier), creating the missing ones.
-// Existing rows aren't rewritten, so a rescan touches nothing here and a
-// rename made in the UI survives.
-func (r *Repository) Resolve(ctx context.Context, projectID string, t domain.AssetType, identifiers []string) (map[string]string, error) {
-	if _, err := r.db.Exec(ctx, `
-		INSERT INTO assets (project_id, type, name, identifier)
-		SELECT $1, $2, i, i FROM unnest($3::text[]) AS i
-		ON CONFLICT (project_id, type, identifier) DO NOTHING`, projectID, t, identifiers); err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
-			return nil, ErrNoProject
-		}
-		return nil, fmt.Errorf("create %s assets: %w", t, err)
-	}
-	rows, err := r.db.Query(ctx, `SELECT identifier, id FROM assets
-		WHERE project_id = $1 AND type = $2 AND identifier = ANY($3)`, projectID, t, identifiers)
-	if err != nil {
-		return nil, fmt.Errorf("%s assets: %w", t, err)
-	}
-	defer rows.Close()
-	out := make(map[string]string, len(identifiers))
-	for rows.Next() {
-		var identifier, id string
-		if err := rows.Scan(&identifier, &id); err != nil {
-			return nil, err
-		}
-		out[identifier] = id
-	}
-	return out, rows.Err()
 }

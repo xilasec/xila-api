@@ -11136,6 +11136,13 @@ export interface components {
             exposure_updated_at?: string | null;
             custom?: components["schemas"]["CustomValues"];
             /**
+             * @description The digests (sha256:...) of the image build its latest image scan
+             *     saw. A registry's report about the image (Security Command Center)
+             *     counts only for these builds; empty for anything but an image, or
+             *     an image no scan has pulled.
+             */
+            current_digests?: string[];
+            /**
              * @description Same weighted formula as the project risk score (severity weight x
              *     count, scaled by the project's business criticality), scoped to this
              *     asset's own open, non-duplicate, default-version findings.

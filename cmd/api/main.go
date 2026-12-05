@@ -711,6 +711,15 @@ func run() error {
 			runLicenseBackfill(ctx, sbomRepo)
 			runPolicyEval(ctx, policySvc, cfg.Policy.EvalInterval)
 		})
+		// Give assets from before identity keys their keys (one-off; a no-op
+		// once done), so scans and registry reports find them by identity.
+		job(func() {
+			if n, err := assetRepo.BackfillKeys(ctx); err != nil {
+				slog.ErrorContext(ctx, "asset key backfill", "error", err)
+			} else if n > 0 {
+				slog.InfoContext(ctx, "asset keys backfilled", "assets", n)
+			}
+		})
 		// Vulnerability policies: re-evaluate on VULN_POLICY_EVAL_INTERVAL,
 		// catching a validity window's expiry (ingest and policy edits already
 		// evaluate immediately). Optionally sync a GitOps bundle URL first, so

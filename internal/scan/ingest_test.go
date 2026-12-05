@@ -88,6 +88,7 @@ type fakeScans struct {
 	latest      Scan
 	latestOK    bool
 	unchangedOf string
+	assetID     string // what SetAsset filed the scan under
 }
 
 func (f *fakeScans) Create(_ context.Context, s Scan) (Scan, error) {
@@ -112,6 +113,11 @@ func (f *fakeScans) MarkUnchanged(_ context.Context, id, repeatOf, contentHash s
 	f.unchangedOf = repeatOf
 	f.finalHash = contentHash
 	return Scan{ID: id, Status: domain.ScanCompleted, Summary: summary, UnchangedOf: &repeatOf, ContentHash: &contentHash}, nil
+}
+
+func (f *fakeScans) SetAsset(_ context.Context, _, assetID string) error {
+	f.assetID = assetID
+	return nil
 }
 
 const trivyDoc = `{"Results":[

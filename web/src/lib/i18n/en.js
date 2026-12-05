@@ -3060,6 +3060,8 @@ export default {
 	"sbom.serviceBadge": "service",
 	"sbom.leadsToVulnTitle": "Leads to a vulnerable package",
 	// AssetDetail component
+	"asset.currentBuild": "Current build",
+	"asset.currentBuildHint": "The digests its latest image scan pulled. A registry's report about this image counts only for this build.",
 	"asset.risk": "Risk",
 	"asset.noOpenFindings": "No open findings on this asset.",
 	"asset.exposure": "Exposure",
