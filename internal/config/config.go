@@ -51,6 +51,7 @@ type Config struct {
 	Policy         Policy
 	VulnPolicy     VulnPolicy
 	ComputedFields ComputedFields
+	Provenance     Provenance
 	TriageSchedule TriageSchedule
 	ReportSchedule ReportSchedule
 	Enrich         Enrich
@@ -274,6 +275,21 @@ type TriageSchedule struct {
 	// Interval is how often the leader runs the triage rules whose schedule
 	// is due (a "daily" rule runs once a day; 0 = off).
 	Interval time.Duration
+}
+
+// Provenance holds the image build-provenance sweep (internal/provenance):
+// which repository each image build says it came from, a signal that files
+// the image with that repository's project.
+type Provenance struct {
+	// Interval is how often pending builds are looked up (0 = off).
+	Interval time.Duration
+	// Recheck is how long a lookup stands before the build is looked up again.
+	Recheck time.Duration
+	// Batch caps the builds looked up per sweep.
+	Batch int
+	// ContainerAnalysis also asks Google Container Analysis for Artifact
+	// Registry and gcr.io images, with the server's own Google credentials.
+	ContainerAnalysis bool
 }
 
 // ComputedFields holds the computed-custom-field recompute schedule.
@@ -861,6 +877,12 @@ func Load() (Config, error) {
 		},
 		ComputedFields: ComputedFields{
 			Interval: getdur("COMPUTED_FIELDS_INTERVAL", 15*time.Minute),
+		},
+		Provenance: Provenance{
+			Interval:          getdur("PROVENANCE_INTERVAL", 6*time.Hour),
+			Recheck:           getdur("PROVENANCE_RECHECK", 7*24*time.Hour),
+			Batch:             getint("PROVENANCE_BATCH", 200),
+			ContainerAnalysis: getbool("PROVENANCE_CONTAINER_ANALYSIS", true),
 		},
 		TriageSchedule: TriageSchedule{
 			Interval: getdur("TRIAGE_SCHEDULE_INTERVAL", time.Hour),

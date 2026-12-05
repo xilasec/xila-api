@@ -7,13 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"strconv"
-	"strings"
 
-	"golang.org/x/oauth2"
-	"golang.org/x/oauth2/google"
+	"github.com/xilasec/xila-api/internal/gcpauth"
 )
 
 // Google Cloud Security Command Center: the findings of an organization,
@@ -30,7 +27,6 @@ import (
 
 const (
 	sccDefaultBase = "https://securitycenter.googleapis.com"
-	sccScope       = "https://www.googleapis.com/auth/cloud-platform"
 	sccPageSize    = 1000
 	// sccFormat is the parser a pull's report goes through.
 	sccFormat = "gcp-scc"
@@ -76,63 +72,20 @@ func parseGCPCredentials(token string) error {
 	return nil
 }
 
-// credentials returns the token source, the key's, else the server's own,
-// and the project API calls are billed to ("" = the credentials' own). The
-// key's token exchange goes through the connector's (netguard) client.
-func (g googleAuth) credentials(ctx context.Context) (oauth2.TokenSource, string, error) {
-	ctx = context.WithValue(ctx, oauth2.HTTPClient, g.hc)
-	if g.keyJSON == "" {
-		creds, err := google.FindDefaultCredentials(ctx, sccScope)
-		if err != nil {
-			return nil, "", remoteErr("no Google Cloud credentials on the server (configure workload identity, or store a service account key)")
-		}
-		return creds.TokenSource, quotaProject(creds.JSON), nil
-	}
-	cfg, err := google.JWTConfigFromJSON([]byte(g.keyJSON), sccScope)
-	if err != nil {
-		return nil, "", invalid("the service account key can't be read")
-	}
-	return cfg.TokenSource(ctx), "", nil
-}
-
-// quotaProject is the project the server's own credentials bill API calls
-// to: GOOGLE_CLOUD_QUOTA_PROJECT, else the credentials file's
-// quota_project_id. A person's credentials (gcloud auth application-default
-// login) have no project of their own, and Security Command Center and Cloud
-// Asset Inventory refuse their calls without one; workload identity and
-// service accounts need none.
-func quotaProject(credsJSON []byte) string {
-	if p := strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_QUOTA_PROJECT")); p != "" {
-		return p
-	}
-	var f struct {
-		QuotaProject string `json:"quota_project_id"`
-	}
-	if len(credsJSON) > 0 && json.Unmarshal(credsJSON, &f) == nil {
-		return f.QuotaProject
-	}
-	return ""
-}
-
-// headers authenticates a call: the bearer token, and the quota project
-// when the credentials name one.
+// headers authenticates a call (internal/gcpauth), with the connector's
+// errors: a missing or unreadable credential, or Google refusing it.
 func (g googleAuth) headers(ctx context.Context) (map[string]string, error) {
-	ts, quota, err := g.credentials(ctx)
-	if err != nil {
-		return nil, err
+	h, err := gcpauth.Credentials{KeyJSON: g.keyJSON, HC: g.hc}.Headers(ctx)
+	switch {
+	case errors.Is(err, gcpauth.ErrNoCredentials):
+		return nil, remoteErr("%s", err.Error())
+	case errors.Is(err, gcpauth.ErrBadKey):
+		return nil, invalid("%s", err.Error())
 	}
-	tok, err := ts.Token()
-	if err != nil {
-		if rerr, ok := errors.AsType[*oauth2.RetrieveError](err); ok {
-			return nil, RemoteError{msg: "Google rejected the credentials", detail: rerr.Error()}
-		}
-		return nil, RemoteError{msg: "Google Cloud token request failed", detail: err.Error()}
+	if terr, ok := errors.AsType[*gcpauth.TokenError](err); ok {
+		return nil, RemoteError{msg: terr.Error(), detail: terr.Detail}
 	}
-	h := map[string]string{"Authorization": "Bearer " + tok.AccessToken}
-	if quota != "" {
-		h["X-Goog-User-Project"] = quota
-	}
-	return h, nil
+	return h, err
 }
 
 type sccPage struct {

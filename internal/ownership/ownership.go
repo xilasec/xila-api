@@ -154,6 +154,18 @@ func (r *Repository) OwnedElsewhere(ctx context.Context, projectID string, keys 
 	return owner, nil
 }
 
+// AssetOwner is an asset's project and the signal that put it there.
+func (r *Repository) AssetOwner(ctx context.Context, assetID string) (projectID, source string, err error) {
+	err = r.db.QueryRow(ctx, `SELECT project_id::text, owner_source FROM assets WHERE id = $1`, assetID).Scan(&projectID, &source)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", ErrNotFound
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("asset owner: %w", err)
+	}
+	return projectID, source, nil
+}
+
 // Mark records why an asset is in its project, unless a person put it there.
 func (r *Repository) Mark(ctx context.Context, assetID string, sig Signal) error {
 	_, err := r.db.Exec(ctx, `
