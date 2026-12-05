@@ -389,7 +389,7 @@ roles, and password login can optionally be turned off. See [Single sign-on](#si
 | GET    | `/api/v1/root-causes`               | The same change merged across every project you can see (`?kind=`, `?ecosystem=`, `?q=`, `?kev=`, `?min_severity=`) |
 | GET    | `/api/v1/root-causes/{kind}/{key}`  | One root cause's affected projects (`key` base64url-encoded; findings, priority, live action if any) |
 | POST   | `/api/v1/root-causes/{kind}/{key}/remediation` | Create the missing remediation action everywhere you can edit; skips and reports the rest, idempotent |
-| GET/POST | `/api/v1/projects/{id}/connectors` | The project's pull connectors (Dependency-Track, DefectDojo, Snyk, GitHub, GitLab, Wiz, Tenable; token write-only); adding needs project owner |
+| GET/POST | `/api/v1/projects/{id}/connectors` | The project's pull connectors (Dependency-Track, DefectDojo, Snyk, GitHub, GitLab, Wiz, Tenable, AWS Security Hub, Microsoft Defender, Qualys, Trivy Operator, Security Command Center; token write-only); adding needs project owner |
 | PUT/DELETE | `/api/v1/projects/{id}/connectors/{connectorID}` | Change / remove a connector (owner; its imported findings stay) |
 | POST   | `/api/v1/projects/{id}/connectors/{connectorID}/test` | Verify the stored connector credentials (owner; `502` with the remote's error) |
 | POST   | `/api/v1/projects/{id}/connectors/{connectorID}/pull` | Pull now and report imported / new / closed counts (editor; also runs on `CONNECTOR_PULL_INTERVAL`) |
@@ -1032,10 +1032,19 @@ lifts the CVE and maps the vendor's dismissal to remote triage:
 | `gitlab` | namespaced project path (gitlab.com or self-managed) | GraphQL `project.vulnerabilities`, `read_api` token | dismissed vulnerabilities, with the reason |
 | `wiz` | comma-separated Wiz project ids, or empty for all | OAuth client credentials at the tenant's token URL (`auth_url`), GraphQL `vulnerabilityFindings` | rejected findings |
 | `tenable` | optional asset tag `<category>=<value>` | Vulnerability Management export (`POST /vulns/export`, poll, download chunks), `X-ApiKeys` | accepted (risk-accepted) vulnerabilities |
+| `gcp-scc-api` | `organizations/<id>`, `folders/<id>` or `projects/<project id>` | Security Command Center v2 `ListFindings` (active findings, every source, paged), through the `gcp-scc` parser exactly as an uploaded export (split per resource, resolved by identity, routed when the project is a cloud router); a service account key, or empty for the server's own credentials (workload identity) | muted findings (risk accepted) |
 
 Fixed or resolved items aren't fetched, so the next pull auto-closes them. Wiz and
 Tenable take two secrets (client id and secret, access and secret key), stored
-together like any connector token.
+together like any connector token. The Security Command Center connector accepts only a service
+account key as its stored credential: other Google credential files (an
+external account's) name a local file or URL as their source, which a project
+owner must not choose on the server. With no key, it uses the server's own
+Application Default Credentials (GKE workload identity, the metadata server);
+the identity needs Security Center Findings Viewer on the scope. With a person's
+credentials (`gcloud auth application-default login`), API calls bill to the
+credentials file's quota project, or `GOOGLE_CLOUD_QUOTA_PROJECT`; Google
+refuses them without one.
 
 Auto-triage rules (noise reduction): persistent rules (*conditions → action*)
 that run automatically on every ingest and across the existing backlog, so

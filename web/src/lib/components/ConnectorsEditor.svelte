@@ -18,7 +18,8 @@
 	/** @typedef {import('#lib/i18n.js').MessageKey} MessageKey */
 	/** @typedef {{ key: string, label: MessageKey, hint: MessageKey }} SecretField */
 	/** @type {{ id: string, label: string, url: string, remote: MessageKey, remoteHint: MessageKey,
-	  tokenHint?: MessageKey, secrets?: [SecretField, SecretField],
+	  tokenHint?: MessageKey, secrets?: [SecretField, SecretField], tokenOptional?: boolean, tokenMultiline?: boolean,
+	  urlOptional?: boolean,
 	  authUrl?: { label: MessageKey, hint: MessageKey, placeholder: string } }[]} */
 	const KINDS = [
 		{
@@ -117,6 +118,17 @@
 				{ key: 'username', label: 'conn.qualysUserLabel', hint: 'conn.qualysUserHint' },
 				{ key: 'password', label: 'conn.qualysPassLabel', hint: 'conn.qualysPassHint' }
 			]
+		},
+		{
+			id: 'gcp-scc-api',
+			label: 'Google Security Command Center',
+			url: 'https://securitycenter.googleapis.com',
+			remote: 'conn.sccRemoteLabel',
+			remoteHint: 'conn.sccRemoteHint',
+			tokenHint: 'conn.sccTokenHint',
+			tokenOptional: true,
+			tokenMultiline: true,
+			urlOptional: true
 		},
 		{
 			id: 'trivy-operator',
@@ -353,8 +365,9 @@
 					<Field label={$t('conn.fieldName')} hint={$t('conn.nameHint')}>
 						<input bind:value={form.name} maxlength="100" class="input input-bordered input-sm" />
 					</Field>
-					<Field label={$t('conn.fieldBaseUrl')} required hint={$t('conn.baseUrlHint')}>
-						<input bind:value={form.base_url} type="url" required placeholder={kind.url} class="input input-bordered input-sm" />
+					<Field label={$t('conn.fieldBaseUrl')} required={!kind.urlOptional}
+						hint={kind.urlOptional ? $t('it.blankDefault', { url: kind.url }) : $t('conn.baseUrlHint')}>
+						<input bind:value={form.base_url} type="url" required={!kind.urlOptional} placeholder={kind.url} class="input input-bordered input-sm" />
 					</Field>
 					<Field label={$t(kind.remote)} required hint={$t(kind.remoteHint)}>
 						<input bind:value={form.remote_project} required class="input input-bordered input-sm font-mono" />
@@ -386,15 +399,28 @@
 							/>
 						</Field>
 					{:else}
-						<Field label={$t('conn.fieldToken')} required={tokenRequired} hint={$t('conn.tokenHintSuffix', { hint: $t(kind.tokenHint ?? 'conn.dtTokenHint') })}>
-							<input
-								bind:value={form.token}
-								type="password"
-								autocomplete="new-password"
-								required={tokenRequired}
-								placeholder={current?.has_token ? $t('it.storedKeep') : ''}
-								class="input input-bordered input-sm"
-							/>
+						<Field
+							label={$t('conn.fieldToken')}
+							required={tokenRequired && !kind.tokenOptional}
+							hint={$t('conn.tokenHintSuffix', { hint: $t(kind.tokenHint ?? 'conn.dtTokenHint') })}
+						>
+							{#if kind.tokenMultiline}
+								<textarea
+									bind:value={form.token}
+									required={tokenRequired && !kind.tokenOptional}
+									placeholder={current?.has_token ? $t('it.storedKeep') : ''}
+									class="textarea textarea-bordered font-mono text-xs h-24"
+								></textarea>
+							{:else}
+								<input
+									bind:value={form.token}
+									type="password"
+									autocomplete="new-password"
+									required={tokenRequired}
+									placeholder={current?.has_token ? $t('it.storedKeep') : ''}
+									class="input input-bordered input-sm"
+								/>
+							{/if}
 						</Field>
 					{/if}
 					<Field label={$t('conn.fieldImportVersion')} hint={$t('conn.importVersionHint')}>

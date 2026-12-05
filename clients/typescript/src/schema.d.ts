@@ -9421,11 +9421,11 @@ export interface components {
             /** Format: uuid */
             project_id?: string;
             /** @enum {string} */
-            kind?: "dependency-track" | "defectdojo" | "snyk-api" | "github" | "gitlab" | "wiz" | "tenable" | "aws-security-hub" | "microsoft-defender" | "qualys" | "trivy-operator";
+            kind?: "dependency-track" | "defectdojo" | "snyk-api" | "github" | "gitlab" | "wiz" | "tenable" | "aws-security-hub" | "microsoft-defender" | "qualys" | "trivy-operator" | "gcp-scc-api";
             name?: string;
             /** @description Server/API root; normalized per kind (e.g. the /api/v1, /api/v2, /api/v3, /api/v4 or /rest suffix is added or stripped as needed). */
             base_url?: string;
-            /** @description Dependency-Track project UUID; DefectDojo product id (42) or engagement id (engagement:42); Snyk org id, optionally ":<project id>"; GitHub "owner/repo" or "org:<org>"; GitLab project path ("group/project"); comma-separated Wiz project UUIDs (empty = every project); or a Tenable "category=value" asset tag filter (empty = the whole instance). */
+            /** @description Dependency-Track project UUID; DefectDojo product id (42) or engagement id (engagement:42); Snyk org id, optionally ":<project id>"; GitHub "owner/repo" or "org:<org>"; GitLab project path ("group/project"); comma-separated Wiz project UUIDs (empty = every project); a Tenable "category=value" asset tag filter (empty = the whole instance); or, for gcp-scc-api, the Security Command Center scope ("organizations/<id>", "folders/<id>" or "projects/<project id>"). */
             remote_project?: string;
             has_token?: boolean;
             /** @description Wiz OAuth token endpoint; empty for every other kind. */
@@ -9457,11 +9457,11 @@ export interface components {
              * @description Required when creating; can't change.
              * @enum {string}
              */
-            kind?: "dependency-track" | "defectdojo" | "snyk-api" | "github" | "gitlab" | "wiz" | "tenable" | "aws-security-hub" | "microsoft-defender" | "qualys" | "trivy-operator";
+            kind?: "dependency-track" | "defectdojo" | "snyk-api" | "github" | "gitlab" | "wiz" | "tenable" | "aws-security-hub" | "microsoft-defender" | "qualys" | "trivy-operator" | "gcp-scc-api";
             name?: string;
             base_url: string;
             remote_project: string;
-            /** @description Required when creating, or when changing base_url or auth_url; omit to keep the stored token. The remote's API token for every kind except wiz and tenable, whose two secrets are sealed together as one JSON object: {"client_id":"...","client_secret":"..."} for wiz, {"access_key":"...","secret_key":"..."} for tenable. */
+            /** @description Required when creating, or when changing base_url or auth_url; omit to keep the stored token. The remote's API token for every kind except wiz and tenable, whose two secrets are sealed together as one JSON object: {"client_id":"...","client_secret":"..."} for wiz, {"access_key":"...","secret_key":"..."} for tenable. For gcp-scc-api, a Google Cloud service account key (JSON, type service_account), or empty to use the server's own Application Default Credentials (workload identity); other credential file types are refused. */
             token?: string;
             /** @description Wiz OAuth token endpoint; required for kind wiz, ignored otherwise. */
             auth_url?: string;
@@ -9473,7 +9473,7 @@ export interface components {
             connector?: components["schemas"]["Connector"];
             /** Format: uuid */
             scan_id?: string;
-            /** @description Findings the remote reported. */
+            /** @description Findings recorded in the connector's project. For a cloud router, its share after routing: findings routed to their owning projects are counted in those projects' scans. */
             imported?: number;
             /** @description Findings this pull created. */
             new?: number;

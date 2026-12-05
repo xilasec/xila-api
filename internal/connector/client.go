@@ -19,17 +19,33 @@ import (
 	"github.com/xilasec/xila-api/internal/finding"
 )
 
-// Client talks to one remote project.
+// Client talks to one remote project. It is a FindingsClient or a
+// ReportClient.
 type Client interface {
 	// Check makes one cheap authenticated call and returns the remote
 	// project's display name.
 	Check(ctx context.Context) (string, error)
+}
+
+// FindingsClient maps the remote's findings itself.
+type FindingsClient interface {
+	Client
 	// Fetch returns every finding the remote currently reports, mapped to
 	// findings (fingerprinted, metadata set; project/scanner/scan are stamped by
 	// ApplyFindings). It fails rather than return a partial list.
 	Fetch(ctx context.Context) ([]finding.Finding, error)
 	// Category is the scan-level category for a pull's findings.
 	Category(fs []finding.Finding) domain.Category
+}
+
+// ReportClient fetches a report one of the upload parsers reads (format
+// names it), so a pull is recorded exactly as an upload of that report
+// would be.
+type ReportClient interface {
+	Client
+	// FetchReport returns the remote's complete current report. It fails
+	// rather than return a partial one.
+	FetchReport(ctx context.Context) (format string, report []byte, err error)
 }
 
 // NewClient builds the client for a connector's kind.
@@ -82,6 +98,12 @@ func NewClient(c Connector, token string, hc *http.Client) (Client, error) {
 			return nil, err
 		}
 		return &qualys{base: c.BaseURL, filter: c.RemoteProject, username: creds.Username, password: creds.Password, hc: hc}, nil
+	case KindGCPSCC:
+		base := c.BaseURL
+		if base == "" {
+			base = sccDefaultBase
+		}
+		return &gcpSCC{base: base, parent: c.RemoteProject, keyJSON: token, hc: hc, pageSize: sccPageSize}, nil
 	case KindTrivyOperator:
 		creds, err := parseTrivyCredentials(token)
 		if err != nil {

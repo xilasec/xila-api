@@ -1,9 +1,11 @@
 package connector
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -52,16 +54,20 @@ func validateToken(kind Kind, token string) error {
 	case KindTrivyOperator:
 		_, err := parseTrivyCredentials(token)
 		return err
+	case KindGCPSCC:
+		return parseGCPCredentials(token)
 	}
 	return nil
 }
 
 // tokenOptional reports whether c may be saved without a token: the AWS
 // Security Hub connector falls back to the AWS SDK default credential chain,
-// and a Trivy Operator connector pointed at no server (c.BaseURL == "") uses
-// its pod's own in-cluster service account instead of a stored bearer token.
+// the Security Command Center one to the server's Application Default
+// Credentials (workload identity), and a Trivy Operator connector pointed at
+// no server (c.BaseURL == "") uses its pod's own in-cluster service account
+// instead of a stored bearer token.
 func tokenOptional(c Connector) bool {
-	return c.Kind == KindAWSSecurityHub || (c.Kind == KindTrivyOperator && c.BaseURL == "")
+	return c.Kind == KindAWSSecurityHub || c.Kind == KindGCPSCC || (c.Kind == KindTrivyOperator && c.BaseURL == "")
 }
 
 // Store is the persistence the service needs (implemented by *Repository).
@@ -80,9 +86,11 @@ type Store interface {
 	Outcome(ctx context.Context, scanID string) (created, closed int, err error)
 }
 
-// Applier records a pull as a scan (implemented by *scan.Service).
+// Applier records a pull as a scan (implemented by *scan.Service): mapped
+// findings through ApplyFindings, a report through Ingest, as an upload.
 type Applier interface {
 	ApplyFindings(ctx context.Context, projectID, versionID, scannerName string, category domain.Category, findings []finding.Finding) (scan.Scan, error)
+	Ingest(ctx context.Context, req scan.IngestRequest, raw io.Reader) (scan.Scan, error)
 }
 
 // Service manages connectors and runs pulls.
@@ -167,7 +175,7 @@ func (in Input) Normalize(projectID string) (Connector, error) {
 	}
 	if !c.Kind.Valid() {
 		return Connector{}, invalid("kind must be one of dependency-track, defectdojo, snyk-api, github, gitlab, wiz, tenable, " +
-			"aws-security-hub, microsoft-defender, qualys, trivy-operator")
+			"aws-security-hub, microsoft-defender, qualys, trivy-operator, gcp-scc-api")
 	}
 	if len(c.Name) > 100 {
 		return Connector{}, invalid("name must be at most 100 characters")
@@ -201,9 +209,12 @@ func (in Input) Normalize(projectID string) (Connector, error) {
 	// A Trivy Operator connector may leave base_url empty to use its pod's own
 	// in-cluster service account instead of an explicit Kubernetes API server.
 	var baseURL string
-	if c.Kind == KindTrivyOperator && strings.TrimSpace(in.BaseURL) == "" {
+	switch {
+	case c.Kind == KindTrivyOperator && strings.TrimSpace(in.BaseURL) == "":
 		baseURL = ""
-	} else {
+	case c.Kind == KindGCPSCC && strings.TrimSpace(in.BaseURL) == "":
+		baseURL = sccDefaultBase
+	default:
 		var err error
 		if baseURL, err = validateURL("base_url", in.BaseURL); err != nil {
 			return Connector{}, err
@@ -275,6 +286,11 @@ func (in Input) Normalize(projectID string) (Connector, error) {
 		// remote_project is an optional free-form asset filter; nothing to validate.
 	case KindTrivyOperator:
 		// remote_project is an optional namespace filter; nothing to validate.
+	case KindGCPSCC:
+		c.BaseURL = strings.TrimSuffix(c.BaseURL, "/v2")
+		if !sccParent.MatchString(c.RemoteProject) {
+			return Connector{}, invalid(`remote_project must be "organizations/<id>", "folders/<id>" or "projects/<project id>"`)
+		}
 	}
 	return c, nil
 }
@@ -434,24 +450,44 @@ func (s *Service) pull(ctx context.Context, c Connector) (PullResult, error) {
 	if err != nil {
 		return fail(err)
 	}
-	// A fetch that failed part-way never reaches ApplyFindings: applying a
-	// partial view would auto-close everything that wasn't fetched.
-	fs, err := cl.Fetch(ctx)
-	if err != nil {
-		return fail(err)
+	// A fetch that failed part-way is never applied: applying a partial view
+	// would auto-close everything that wasn't fetched.
+	var sc scan.Scan
+	var imported int
+	switch cl := cl.(type) {
+	case ReportClient:
+		format, report, err := cl.FetchReport(ctx)
+		if err != nil {
+			return fail(err)
+		}
+		sc, err = s.apply.Ingest(ctx, scan.IngestRequest{ProjectID: c.ProjectID, Scanner: string(c.Kind), Format: format,
+			Branch: c.Version, CloseMissing: true}, bytes.NewReader(report))
+		if err != nil {
+			return fail(fmt.Errorf("ingest report: %w", err))
+		}
+		for _, n := range sc.Summary {
+			imported += n
+		}
+	case FindingsClient:
+		fs, err := cl.Fetch(ctx)
+		if err != nil {
+			return fail(err)
+		}
+		versionID, err := s.store.ResolveVersion(ctx, c.ProjectID, c.Version)
+		if err != nil {
+			return fail(err)
+		}
+		for i := range fs {
+			fs[i].Metadata["connector_id"] = c.ID
+		}
+		if sc, err = s.apply.ApplyFindings(ctx, c.ProjectID, versionID, string(c.Kind), cl.Category(fs), fs); err != nil {
+			return fail(fmt.Errorf("apply findings: %w", err))
+		}
+		imported = len(fs)
+	default:
+		return fail(fmt.Errorf("connector kind %q has no fetch", c.Kind))
 	}
-	versionID, err := s.store.ResolveVersion(ctx, c.ProjectID, c.Version)
-	if err != nil {
-		return fail(err)
-	}
-	for i := range fs {
-		fs[i].Metadata["connector_id"] = c.ID
-	}
-	sc, err := s.apply.ApplyFindings(ctx, c.ProjectID, versionID, string(c.Kind), cl.Category(fs), fs)
-	if err != nil {
-		return fail(fmt.Errorf("apply findings: %w", err))
-	}
-	updated, err := s.store.RecordSuccess(ctx, c.ID, sc.ID, len(fs))
+	updated, err := s.store.RecordSuccess(ctx, c.ID, sc.ID, imported)
 	if err != nil {
 		return PullResult{}, err
 	}
@@ -463,7 +499,7 @@ func (s *Service) pull(ctx context.Context, c Connector) (PullResult, error) {
 	if summary == nil {
 		summary = map[string]int{}
 	}
-	return PullResult{Connector: updated, ScanID: sc.ID, Imported: len(fs), New: created, Closed: closed, Summary: summary}, nil
+	return PullResult{Connector: updated, ScanID: sc.ID, Imported: imported, New: created, Closed: closed, Summary: summary}, nil
 }
 
 // RunResult tallies one scheduled run.

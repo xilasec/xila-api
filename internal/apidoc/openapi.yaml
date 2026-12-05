@@ -12011,7 +12011,7 @@ components:
       properties:
         id: { type: string, format: uuid }
         project_id: { type: string, format: uuid }
-        kind: { type: string, enum: [dependency-track, defectdojo, snyk-api, github, gitlab, wiz, tenable, aws-security-hub, microsoft-defender, qualys, trivy-operator] }
+        kind: { type: string, enum: [dependency-track, defectdojo, snyk-api, github, gitlab, wiz, tenable, aws-security-hub, microsoft-defender, qualys, trivy-operator, gcp-scc-api] }
         name: { type: string }
         base_url: { type: string, description: "Server/API root; normalized per kind (e.g. the /api/v1, /api/v2, /api/v3, /api/v4 or /rest suffix is added or stripped as needed)." }
         remote_project:
@@ -12021,8 +12021,10 @@ components:
             engagement id (engagement:42); Snyk org id, optionally
             ":<project id>"; GitHub "owner/repo" or "org:<org>"; GitLab project
             path ("group/project"); comma-separated Wiz project UUIDs (empty =
-            every project); or a Tenable "category=value" asset tag filter
-            (empty = the whole instance).
+            every project); a Tenable "category=value" asset tag filter
+            (empty = the whole instance); or, for gcp-scc-api, the
+            Security Command Center scope ("organizations/<id>",
+            "folders/<id>" or "projects/<project id>").
         has_token: { type: boolean }
         auth_url: { type: string, description: "Wiz OAuth token endpoint; empty for every other kind." }
         version: { type: string, description: Project version (branch) the findings land in; empty = the default version. }
@@ -12039,7 +12041,7 @@ components:
       type: object
       required: [base_url, remote_project]
       properties:
-        kind: { type: string, enum: [dependency-track, defectdojo, snyk-api, github, gitlab, wiz, tenable, aws-security-hub, microsoft-defender, qualys, trivy-operator], description: Required when creating; can't change. }
+        kind: { type: string, enum: [dependency-track, defectdojo, snyk-api, github, gitlab, wiz, tenable, aws-security-hub, microsoft-defender, qualys, trivy-operator, gcp-scc-api], description: Required when creating; can't change. }
         name: { type: string, maxLength: 100 }
         base_url: { type: string }
         remote_project: { type: string }
@@ -12051,7 +12053,11 @@ components:
             omit to keep the stored token. The remote's API token for every
             kind except wiz and tenable, whose two secrets are sealed together
             as one JSON object: {"client_id":"...","client_secret":"..."} for
-            wiz, {"access_key":"...","secret_key":"..."} for tenable.
+            wiz, {"access_key":"...","secret_key":"..."} for tenable. For
+            gcp-scc-api, a Google Cloud service account key (JSON, type
+            service_account), or empty to use the server's own Application
+            Default Credentials (workload identity); other credential file
+            types are refused.
         auth_url: { type: string, description: "Wiz OAuth token endpoint; required for kind wiz, ignored otherwise." }
         version: { type: string }
         enabled: { type: boolean, default: true }
@@ -12061,7 +12067,7 @@ components:
       properties:
         connector: { $ref: "#/components/schemas/Connector" }
         scan_id: { type: string, format: uuid }
-        imported: { type: integer, description: Findings the remote reported. }
+        imported: { type: integer, description: "Findings recorded in the connector's project. For a cloud router, its share after routing: findings routed to their owning projects are counted in those projects' scans." }
         new: { type: integer, description: Findings this pull created. }
         closed: { type: integer, description: Findings auto-closed because the remote no longer reports them. }
         summary: { type: object, additionalProperties: { type: integer }, description: Imported findings per severity. }
