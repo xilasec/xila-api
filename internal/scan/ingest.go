@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/xilasec/xila-api/internal/assetkey"
 	"github.com/xilasec/xila-api/internal/domain"
 	"github.com/xilasec/xila-api/internal/finding"
 	"github.com/xilasec/xila-api/internal/notify"
@@ -70,6 +72,8 @@ type scanStore interface {
 	LatestCompletedTarget(ctx context.Context, projectID, scannerName, versionID string, assetID *string) (Scan, bool, error)
 	// MarkUnchanged finalizes a scan as a skipped repeat of an earlier one.
 	MarkUnchanged(ctx context.Context, id, repeatOf, contentHash string, summary map[string]int) (Scan, error)
+	// SetAsset files a scan under the asset its report named.
+	SetAsset(ctx context.Context, id, assetID string) error
 }
 
 // IngestRequest carries the metadata accompanying a raw scan upload.
@@ -109,10 +113,11 @@ type IngestRequest struct {
 	SourceRoot string
 }
 
-// assetResolver finds or creates a project's assets by type and identifier
+// assetResolver finds or creates a project's assets by identity
 // (asset.Repository satisfies it).
 type assetResolver interface {
-	Resolve(ctx context.Context, projectID string, t domain.AssetType, identifiers []string) (map[string]string, error)
+	ResolveIdentities(ctx context.Context, projectID string, ids []assetkey.Identity) ([]assetkey.Resolved, error)
+	RecordImage(ctx context.Context, projectID, assetID string, id assetkey.Identity) error
 }
 
 // parserKey selects the parser: an explicit format wins, else the scanner name.
@@ -403,7 +408,14 @@ func (s *Service) runPipeline(ctx context.Context, sc Scan, raw io.Reader, forma
 		return Scan{}, perr
 	}
 
-	parsed, err := parser.Parse(raw)
+	var parsed []scanner.ParsedFinding
+	var ident scanner.ReportIdentity
+	var err error
+	if ip, ok := parser.(scanner.IdentityParser); ok {
+		parsed, ident, err = ip.ParseIdentity(raw)
+	} else {
+		parsed, err = parser.Parse(raw)
+	}
 	if err != nil {
 		if _, ferr := s.scans.Finalize(ctx, sc.ID, domain.ScanFailed, nil, err.Error(), ""); ferr != nil {
 			return Scan{}, errors.Join(err, ferr)
@@ -416,19 +428,39 @@ func (s *Service) runPipeline(ctx context.Context, sc Scan, raw io.Reader, forma
 		parsed[i].FilePath = relativePath(parsed[i].FilePath, sc.SourceRoot)
 	}
 
-	splitAsset, err := s.splitAssets(ctx, sc, parser, parsed)
+	// Before anything keys on the scan's asset (skip-unchanged, auto-close,
+	// the fingerprint).
+	if err := s.fileUnderImage(ctx, &sc, ident); err != nil {
+		if _, ferr := s.scans.Finalize(ctx, sc.ID, domain.ScanFailed, nil, err.Error(), ""); ferr != nil {
+			return Scan{}, errors.Join(err, ferr)
+		}
+		return Scan{}, err
+	}
+
+	split, err := s.splitAssets(ctx, sc, parser, parsed)
 	if err != nil {
 		if _, ferr := s.scans.Finalize(ctx, sc.ID, domain.ScanFailed, nil, err.Error(), ""); ferr != nil {
 			return Scan{}, errors.Join(err, ferr)
 		}
 		return Scan{}, err
 	}
+	if len(split.stale) > 0 {
+		kept := parsed[:0:0]
+		for i, pf := range parsed {
+			if !split.stale[i] {
+				kept = append(kept, pf)
+			}
+		}
+		slog.InfoContext(ctx, "findings about image builds that aren't current skipped",
+			"scan_id", sc.ID, "skipped", len(parsed)-len(kept))
+		parsed = kept
+	}
 	summary := map[string]int{}
 	findings := make([]finding.Finding, 0, len(parsed))
 	for _, pf := range parsed {
 		assetID := sc.AssetID
 		if ident, t := scanner.AssetOf(pf); ident != "" {
-			if id, ok := splitAsset[assetKey{t, ident}]; ok {
+			if id, ok := split.assets[assetKey{t, ident}]; ok {
 				assetID = &id
 			}
 		}
@@ -865,41 +897,161 @@ type assetKey struct {
 	ident string
 }
 
+// splitResult is where a split scan's findings go.
+type splitResult struct {
+	// assets is the asset of each machine or cloud resource the findings name.
+	assets map[assetKey]string
+	// stale are the indexes of findings about an image build that isn't the
+	// image's current one (see staleBuilds); they are not recorded.
+	stale map[int]bool
+}
+
 // splitAssets resolves the asset of every machine or cloud resource a split
-// scan's findings name (scanner.AssetOf), creating the missing ones. A scan is
-// split when the upload asked (split_assets) or the parser always names each
-// finding's resource (scanner.SplitsAssets) and the upload named no asset of
-// its own. Findings that name none stay on the scan's own target. nil when
-// the scan isn't split.
-func (s *Service) splitAssets(ctx context.Context, sc Scan, parser scanner.Parser, parsed []scanner.ParsedFinding) (map[assetKey]string, error) {
+// scan's findings name (scanner.AssetOf), by identity (internal/assetkey): a
+// registry's report of an image lands on the image asset a CI scan filed
+// under, a VM's on the host its scanner named, creating the missing ones. A
+// scan is split when the upload asked (split_assets) or the parser always
+// names each finding's resource (scanner.SplitsAssets) and the upload named
+// no asset of its own. Findings that name none stay on the scan's own
+// target. Empty when the scan isn't split.
+func (s *Service) splitAssets(ctx context.Context, sc Scan, parser scanner.Parser, parsed []scanner.ParsedFinding) (splitResult, error) {
 	split := sc.SplitAssets || (sc.AssetID == nil && scanner.SplitsAssets(parser))
 	if !split || s.assets == nil {
-		return nil, nil
+		return splitResult{}, nil
 	}
-	byType := map[domain.AssetType][]string{}
-	seen := map[assetKey]bool{}
+	identity := map[assetKey]assetkey.Identity{}
+	var ids []assetkey.Identity
 	for _, pf := range parsed {
 		ident, t := scanner.AssetOf(pf)
-		if k := (assetKey{t, ident}); ident != "" && !seen[k] {
-			seen[k] = true
-			byType[t] = append(byType[t], ident)
+		k := assetKey{t, ident}
+		if _, seen := identity[k]; ident == "" || seen {
+			continue
+		}
+		id := identityOf(t, ident)
+		identity[k] = id
+		ids = append(ids, id)
+	}
+	merged := assetkey.Merge(ids)
+	resolved, err := s.assets.ResolveIdentities(ctx, sc.ProjectID, merged)
+	if err != nil {
+		return splitResult{}, fmt.Errorf("split assets: %w", err)
+	}
+	type typed struct {
+		t     domain.AssetType
+		ident string
+	}
+	byIdentity := make(map[typed]assetkey.Resolved, len(merged))
+	for i, m := range merged {
+		byIdentity[typed{m.Type, m.Identifier}] = resolved[i]
+	}
+	out := splitResult{assets: make(map[assetKey]string, len(identity))}
+	current := map[string][]string{}
+	for k, id := range identity {
+		r := byIdentity[typed{id.Type, id.Identifier}]
+		out.assets[k] = r.ID
+		current[r.ID] = r.CurrentDigests
+	}
+	var builds []build
+	for i, pf := range parsed {
+		ident, t := scanner.AssetOf(pf)
+		if id := identity[assetKey{t, ident}]; id.Digest != "" {
+			seen, _ := pf.Metadata["event_time"].(string)
+			builds = append(builds, build{finding: i, asset: out.assets[assetKey{t, ident}], digest: id.Digest, seen: seen})
 		}
 	}
-	out := map[assetKey]string{}
-	for t, idents := range byType {
-		ids, err := s.assets.Resolve(ctx, sc.ProjectID, t, idents)
-		if err != nil {
-			return nil, fmt.Errorf("split %s assets: %w", t, err)
-		}
-		for ident, id := range ids {
-			out[assetKey{t, ident}] = id
-		}
-	}
+	out.stale = staleBuilds(builds, current)
 	return out, nil
 }
 
-// namedAsset resolves the asset an upload names by identifier, creating it
-// on first use.
+// identityOf is the identity of the machine or resource a finding names.
+func identityOf(t domain.AssetType, ident string) assetkey.Identity {
+	switch t {
+	case domain.AssetCloudResource:
+		if id := assetkey.GCPResource(ident); id.Valid() {
+			return id
+		}
+	case domain.AssetHost:
+		return assetkey.Host(ident)
+	}
+	return assetkey.For(t, ident)
+}
+
+// build is a finding about one build of an image, as a registry reports
+// every build it still holds.
+type build struct {
+	finding int
+	asset   string
+	digest  string
+	seen    string // when the registry last looked at it (RFC 3339)
+}
+
+// staleBuilds returns the findings about image builds that don't count. Per
+// image asset, the builds that count are its current ones (the digests its
+// latest image scan saw) that the report covers, else the newest build in
+// the report: a registry keeps reporting old builds it still holds, whose
+// findings would otherwise keep the image's findings open.
+func staleBuilds(builds []build, current map[string][]string) map[int]bool {
+	byAsset := map[string][]build{}
+	for _, b := range builds {
+		byAsset[b.asset] = append(byAsset[b.asset], b)
+	}
+	stale := map[int]bool{}
+	for asset, bs := range byAsset {
+		keep := map[string]bool{}
+		for _, b := range bs {
+			if slices.Contains(current[asset], b.digest) {
+				keep[b.digest] = true
+			}
+		}
+		if len(keep) == 0 {
+			newest := bs[0]
+			for _, b := range bs[1:] {
+				if b.seen > newest.seen || (b.seen == newest.seen && b.digest > newest.digest) {
+					newest = b
+				}
+			}
+			keep[newest.digest] = true
+		}
+		for _, b := range bs {
+			if !keep[b.digest] {
+				stale[b.finding] = true
+			}
+		}
+	}
+	return stale
+}
+
+// fileUnderImage files an image scan under its image's asset when the
+// upload named none (resolved by the image's repository or digest, created
+// on first use), and records the image's keys and current digests on the
+// scan's asset. Nothing for a report that names no image or a split scan.
+func (s *Service) fileUnderImage(ctx context.Context, sc *Scan, ident scanner.ReportIdentity) error {
+	if s.assets == nil || ident.Image == "" || sc.SplitAssets {
+		return nil
+	}
+	id := assetkey.Image(ident.Image, ident.Digests...)
+	if !id.Valid() {
+		return nil
+	}
+	if sc.AssetID == nil {
+		resolved, err := s.assets.ResolveIdentities(ctx, sc.ProjectID, []assetkey.Identity{id})
+		if err != nil {
+			return fmt.Errorf("resolve image asset: %w", err)
+		}
+		if err := s.scans.SetAsset(ctx, sc.ID, resolved[0].ID); err != nil {
+			return err
+		}
+		sc.AssetID = &resolved[0].ID
+	}
+	if err := s.assets.RecordImage(ctx, sc.ProjectID, *sc.AssetID, id); err != nil {
+		return fmt.Errorf("record image: %w", err)
+	}
+	return nil
+}
+
+// namedAsset resolves the asset an upload names by identifier (by identity:
+// an image named by any tag of it is the same asset), creating it on first
+// use.
 func (s *Service) namedAsset(ctx context.Context, req IngestRequest) (string, error) {
 	if req.AssetID != "" {
 		return "", fmt.Errorf("%w: give asset or asset_id, not both", ErrInvalidAsset)
@@ -913,15 +1065,15 @@ func (s *Service) namedAsset(ctx context.Context, req IngestRequest) (string, er
 	if s.assets == nil {
 		return "", fmt.Errorf("%w: naming an asset is not configured", ErrInvalidAsset)
 	}
-	ids, err := s.assets.Resolve(ctx, req.ProjectID, req.AssetType, []string{req.Asset})
+	id := assetkey.For(req.AssetType, req.Asset)
+	if !id.Valid() {
+		return "", fmt.Errorf("%w: empty asset identifier", ErrInvalidAsset)
+	}
+	resolved, err := s.assets.ResolveIdentities(ctx, req.ProjectID, []assetkey.Identity{id})
 	if err != nil {
 		return "", fmt.Errorf("resolve asset: %w", err)
 	}
-	id, ok := ids[req.Asset]
-	if !ok {
-		return "", fmt.Errorf("resolve asset: %q was not created", req.Asset)
-	}
-	return id, nil
+	return resolved[0].ID, nil
 }
 
 // WithAssets lets split-assets scans find and create host assets, and

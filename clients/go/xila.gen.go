@@ -5480,6 +5480,12 @@ type AssessmentApprover struct {
 type Asset struct {
 	CreatedAt *time.Time `json:"created_at,omitempty"`
 
+	// CurrentDigests The digests (sha256:...) of the image build its latest image scan
+	// saw. A registry's report about the image (Security Command Center)
+	// counts only for these builds; empty for anything but an image, or
+	// an image no scan has pulled.
+	CurrentDigests *[]string `json:"current_digests,omitempty"`
+
 	// Custom Custom-field values by key — text, a number, a `YYYY-MM-DD` date, an enum option or a user id. Unset fields are absent.
 	Custom *CustomValues `json:"custom,omitempty"`
 

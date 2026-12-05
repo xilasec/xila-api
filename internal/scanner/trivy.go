@@ -33,6 +33,7 @@ type trivyReport struct {
 			Family string `json:"Family"`
 			Name   string `json:"Name"`
 		} `json:"OS"`
+		RepoDigests []string `json:"RepoDigests"`
 	} `json:"Metadata"`
 	Results []struct {
 		Target            string               `json:"Target"`
@@ -94,18 +95,27 @@ type trivySecret struct {
 }
 
 // Parse implements Parser.
-func (Trivy) Parse(r io.Reader) ([]ParsedFinding, error) {
+func (t Trivy) Parse(r io.Reader) ([]ParsedFinding, error) {
+	out, _, err := t.ParseIdentity(r)
+	return out, err
+}
+
+// ParseIdentity implements IdentityParser: an image scan names its image
+// and repo digests.
+func (Trivy) ParseIdentity(r io.Reader) ([]ParsedFinding, ReportIdentity, error) {
 	var report trivyReport
 	if err := json.NewDecoder(r).Decode(&report); err != nil {
-		return nil, fmt.Errorf("decode trivy report: %w", err)
+		return nil, ReportIdentity{}, fmt.Errorf("decode trivy report: %w", err)
 	}
 
 	// An image scan names the image and its OS: remediation groups the
 	// image's distro packages ("os-pkgs") as one base-image rebuild.
 	image, osName := "", ""
+	var ident ReportIdentity
 	if report.ArtifactType == "container_image" {
 		image = report.ArtifactName
 		osName = strings.TrimSpace(report.Metadata.OS.Family + " " + report.Metadata.OS.Name)
+		ident = ReportIdentity{Image: image, Digests: report.Metadata.RepoDigests}
 	}
 	var out []ParsedFinding
 	for _, res := range report.Results {
@@ -190,7 +200,7 @@ func (Trivy) Parse(r io.Reader) ([]ParsedFinding, error) {
 			})
 		}
 	}
-	return out, nil
+	return out, ident, nil
 }
 
 // trivyCVSS picks a base score, preferring NVD v3, then any v3, then any v2.

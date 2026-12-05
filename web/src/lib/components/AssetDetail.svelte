@@ -132,6 +132,16 @@
 		{/if}
 	</section>
 
+	{#if asset.current_digests?.length}
+		<section>
+			<h4 class="font-semibold mb-1">{$t('asset.currentBuild')}</h4>
+			<p class="text-xs text-base-content/60 mb-1">{$t('asset.currentBuildHint')}</p>
+			{#each asset.current_digests as d (d)}
+				<code class="block text-xs font-mono break-all">{d}</code>
+			{/each}
+		</section>
+	{/if}
+
 	<section>
 		<h4 class="font-semibold mb-2 flex items-center gap-2">
 			{$t('asset.exposure')}

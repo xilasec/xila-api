@@ -180,6 +180,16 @@ func (r *Repository) MarkUnchanged(ctx context.Context, id, repeatOf, contentHas
 	return out, nil
 }
 
+// SetAsset files a scan under the asset its report named (an image scan
+// uploaded without naming one): its auto-close scope and skip-unchanged
+// target become that asset's.
+func (r *Repository) SetAsset(ctx context.Context, id, assetID string) error {
+	if _, err := r.db.Exec(ctx, `UPDATE scans SET asset_id = $2 WHERE id = $1 AND asset_id IS DISTINCT FROM $2`, id, assetID); err != nil {
+		return fmt.Errorf("set scan asset: %w", err)
+	}
+	return nil
+}
+
 // List returns scans for a project, newest first; archived lists the archived
 // ones instead.
 func (r *Repository) List(ctx context.Context, projectID string, archived bool) ([]Scan, error) {

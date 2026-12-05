@@ -180,3 +180,25 @@ func TestAssetOf(t *testing.T) {
 		t.Error("only the SCC parser splits by default")
 	}
 }
+
+// A finding about an image is located at the image, not the build: the
+// next push must not recreate it. The build stays in metadata and in the
+// cloud resource the image's asset is resolved from.
+func TestGCPSCCImageLocation(t *testing.T) {
+	const res = "//artifactregistry.googleapis.com/projects/acme-prod/locations/us-east1/repositories/apps/dockerImages/api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	doc := `[{"finding":{"canonicalName":"projects/1/sources/9/findings/f1","category":"CONTAINER_IMAGE_VULNERABILITY","findingClass":"VULNERABILITY",
+	  "severity":"HIGH","state":"ACTIVE","resourceName":"` + res + `",
+	  "vulnerability":{"cve":{"id":"CVE-2025-22871"},"offendingPackage":{"cpeUri":"cpe:/a:golang:go","packageName":"go","packageType":"GO_STDLIB","packageVersion":"1.23.1"}}},
+	 "resource":{"name":"` + res + `","type":"google.artifactregistry.DockerImage"}}]`
+	fs, err := NewGCPSCC().Parse(strings.NewReader(doc))
+	if err != nil || len(fs) != 1 {
+		t.Fatalf("parse = %v, %v", fs, err)
+	}
+	f := fs[0]
+	if f.Category != domain.CategoryContainer || f.Package != "stdlib" ||
+		f.FilePath != "//artifactregistry.googleapis.com/projects/acme-prod/locations/us-east1/repositories/apps/dockerImages/api" ||
+		f.Metadata["image_digest"] != "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ||
+		f.Metadata[MetaCloudResource] != res {
+		t.Errorf("image finding = %+v", f)
+	}
+}

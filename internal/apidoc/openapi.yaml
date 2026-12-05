@@ -13356,6 +13356,14 @@ components:
         exposure_reason: { type: string, description: The evidence or the person's note. }
         exposure_updated_at: { type: [string, "null"], format: date-time }
         custom: { $ref: "#/components/schemas/CustomValues" }
+        current_digests:
+          type: array
+          items: { type: string }
+          description: |
+            The digests (sha256:...) of the image build its latest image scan
+            saw. A registry's report about the image (Security Command Center)
+            counts only for these builds; empty for anything but an image, or
+            an image no scan has pulled.
         risk_score:
           type: number
           description: |

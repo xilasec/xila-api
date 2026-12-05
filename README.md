@@ -3162,13 +3162,30 @@ relations and per-asset views work per machine. Findings that name no host stay
 on the project. Auto-close still treats the whole scan as one target: a host's
 finding the next scan no longer reports is closed.
 
-Several images in one project. Name each scan's image with `asset`
-(`xila upload --asset registry.example.com/team/api`; `asset_type`, default
-`container_image`): the asset is created on first use and reused after. Name
-the image without its tag, so every build of it is one asset. Each asset is its
-own auto-close scope (a scan of one image never closes another's findings, and
-a rebuild that dropped a vulnerable package closes that image's finding), and
-the same CVE in two images is two findings, never one another's duplicate.
+Several images in one project. An image scan (Trivy, Grype) files itself under
+its image's asset: the image's repository, whatever tag was scanned, so every
+build of it is one asset, created on first use. Naming the asset yourself
+(`asset`, `xila upload --asset registry.example.com/team/api`; `asset_type`,
+default `container_image`) is optional: a name, a tag or the bare repository
+all resolve to the same asset. Each asset is its own auto-close scope (a scan
+of one image never closes another's findings, and a rebuild that dropped a
+vulnerable package closes that image's finding), and the same CVE in two images
+is two findings, never one another's duplicate.
+
+One image or machine, every source. Assets are found by identity, not by one
+spelling of their name: an image by its repository (Docker Hub defaults made
+explicit, so `python:3.11` is `docker.io/library/python`) and by every build
+digest a scan saw, a Compute Engine instance by project, zone and name, whether
+a report names its resource (`//compute.googleapis.com/projects/…/instances/…`)
+or its internal hostname (`app-1.us-central1-a.c.my-project.internal`). So a
+Security Command Center finding about an Artifact Registry image lands on the
+asset CI's Trivy scan of that image created, and deduplicates with it, and a
+host scanner's report of a VM meets SCC's report of the same VM. A registry
+keeps reporting every build it still holds; only the image's current build
+counts (the one its latest image scan pulled, `current_digests` on the asset;
+with no image scan, the newest build the registry reports), so findings of old
+builds don't keep the image's findings open. SCC findings about an image are
+located at the image, not the build, so a new push doesn't recreate them.
 
 ### Backpressure & queue visibility
 

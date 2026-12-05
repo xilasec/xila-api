@@ -126,23 +126,21 @@ func TestOSFindingsDeduplicateBySourcePackage(t *testing.T) {
 }
 
 // SCC names RPM packages by binary and no source; a scan of the same machine
-// that names the source joins them, whichever arrives first.
+// that names the source joins them, whichever arrives first. The machine
+// scan names the VM by its internal hostname, SCC by its resource name: both
+// are the same instance, so the same asset.
 func TestOSSourceFromAnotherReportOnTheAsset(t *testing.T) {
 	for name, sccFirst := range map[string]bool{"scc first": true, "grype first": false} {
 		t.Run(name, func(t *testing.T) {
 			pool := pgtest.Pool(t)
 			svc := osSourceService(pool)
 			pid := osSourceProject(t, pool, "o-os2")
-			vm := asset.NewRepository(pool)
-			ids, err := vm.Resolve(context.Background(), pid, domain.AssetCloudResource, []string{osVM})
-			if err != nil {
-				t.Fatal(err)
-			}
 			scc := func() {
 				osIngest(t, svc, scan.IngestRequest{ProjectID: pid, Scanner: "gcp-scc"}, osSCCReport)
 			}
 			grype := func() {
-				osIngest(t, svc, scan.IngestRequest{ProjectID: pid, Scanner: "grype", AssetID: ids[osVM]}, osGrypeVMReport)
+				osIngest(t, svc, scan.IngestRequest{ProjectID: pid, Scanner: "grype",
+					Asset: "app-1.us-central1-a.c.acme-prod.internal", AssetType: domain.AssetHost}, osGrypeVMReport)
 			}
 			if sccFirst {
 				scc()
@@ -156,6 +154,13 @@ func TestOSSourceFromAnotherReportOnTheAsset(t *testing.T) {
 			}
 			if n := visible(t, pool, pid, "CVE-2025-21001"); n != 1 {
 				t.Errorf("SCC + Grype: %d visible findings, want 1 (every report is openssl)", n)
+			}
+			var assets int
+			if err := pool.QueryRow(context.Background(), `SELECT count(DISTINCT asset_id) FROM findings WHERE project_id = $1`, pid).Scan(&assets); err != nil {
+				t.Fatal(err)
+			}
+			if assets != 1 {
+				t.Errorf("findings on %d assets, want 1 (hostname and resource name are one instance)", assets)
 			}
 		})
 	}

@@ -54,6 +54,22 @@ type Parser interface {
 	Parse(r io.Reader) ([]ParsedFinding, error)
 }
 
+// ReportIdentity is what a report says about the thing it scanned, even when
+// it found nothing there: the image of a container image scan and the
+// digests it was pulled as.
+type ReportIdentity struct {
+	Image   string
+	Digests []string
+}
+
+// IdentityParser is a Parser whose reports name what they scanned. Ingest
+// uses it to file an image scan under its image's asset when the upload
+// names none, and to record which build of the image is current.
+type IdentityParser interface {
+	Parser
+	ParseIdentity(r io.Reader) ([]ParsedFinding, ReportIdentity, error)
+}
+
 // Registry maps scanner identifiers to their parsers.
 type Registry struct {
 	parsers map[string]Parser

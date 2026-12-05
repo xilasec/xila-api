@@ -70,22 +70,41 @@ type grypeVuln struct {
 }
 
 // Parse converts a Grype report into findings.
-func (Grype) Parse(r io.Reader) ([]ParsedFinding, error) {
+func (g Grype) Parse(r io.Reader) ([]ParsedFinding, error) {
+	out, _, err := g.ParseIdentity(r)
+	return out, err
+}
+
+// ParseIdentity implements IdentityParser: an image scan names its image,
+// repo digests and manifest digest.
+func (Grype) ParseIdentity(r io.Reader) ([]ParsedFinding, ReportIdentity, error) {
 	var report grypeReport
 	if err := json.NewDecoder(r).Decode(&report); err != nil {
-		return nil, fmt.Errorf("decode grype report: %w", err)
+		return nil, ReportIdentity{}, fmt.Errorf("decode grype report: %w", err)
 	}
 
 	// An image scan names the image and its distro: remediation groups the
 	// image's distro packages as one base-image rebuild.
 	image, osName := "", ""
+	var ident ReportIdentity
 	if report.Source.Type == "image" {
 		switch t := report.Source.Target.(type) {
 		case map[string]any:
 			image, _ = t["userInput"].(string)
+			if ds, ok := t["repoDigests"].([]any); ok {
+				for _, d := range ds {
+					if s, ok := d.(string); ok {
+						ident.Digests = append(ident.Digests, s)
+					}
+				}
+			}
+			if d, ok := t["manifestDigest"].(string); ok {
+				ident.Digests = append(ident.Digests, d)
+			}
 		case string:
 			image = t
 		}
+		ident.Image = image
 		osName = strings.TrimSpace(report.Distro.Name + " " + report.Distro.Version)
 	}
 	out := make([]ParsedFinding, 0, len(report.Matches))
@@ -137,5 +156,5 @@ func (Grype) Parse(r io.Reader) ([]ParsedFinding, error) {
 		}
 		out = append(out, f)
 	}
-	return out, nil
+	return out, ident, nil
 }

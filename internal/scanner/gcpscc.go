@@ -282,6 +282,16 @@ func sccFindings(f sccFinding, res sccResource) []ParsedFinding {
 	if u := sccString(f.SourceProperties, "finalUrl"); u != "" {
 		base.FilePath = u
 	}
+	// An image is reported per build (…/dockerImages/api@sha256:…): located
+	// at the build, every push would close and recreate the image's findings.
+	// The finding is located at the image; the build stays in metadata and in
+	// the cloud resource its asset is resolved from.
+	if sccIsImage(res.Type, resourceName) {
+		if at := strings.Index(resourceName, "@sha256:"); at > 0 {
+			base.FilePath = resourceName[:at]
+			meta["image_digest"] = resourceName[at+1:]
+		}
+	}
 
 	v := f.Vulnerability
 	if v == nil || v.CVE == nil || v.CVE.ID == "" {
