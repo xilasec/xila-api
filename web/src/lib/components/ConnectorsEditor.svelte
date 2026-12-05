@@ -19,6 +19,7 @@
 	/** @typedef {{ key: string, label: MessageKey, hint: MessageKey }} SecretField */
 	/** @type {{ id: string, label: string, url: string, remote: MessageKey, remoteHint: MessageKey,
 	  tokenHint?: MessageKey, secrets?: [SecretField, SecretField], tokenOptional?: boolean, tokenMultiline?: boolean,
+	  urlOptional?: boolean,
 	  authUrl?: { label: MessageKey, hint: MessageKey, placeholder: string } }[]} */
 	const KINDS = [
 		{
@@ -126,7 +127,8 @@
 			remoteHint: 'conn.sccRemoteHint',
 			tokenHint: 'conn.sccTokenHint',
 			tokenOptional: true,
-			tokenMultiline: true
+			tokenMultiline: true,
+			urlOptional: true
 		},
 		{
 			id: 'gke-workloads',
@@ -373,8 +375,9 @@
 					<Field label={$t('conn.fieldName')} hint={$t('conn.nameHint')}>
 						<input bind:value={form.name} maxlength="100" class="input input-bordered input-sm" />
 					</Field>
-					<Field label={$t('conn.fieldBaseUrl')} required hint={$t('conn.baseUrlHint')}>
-						<input bind:value={form.base_url} type="url" required placeholder={kind.url} class="input input-bordered input-sm" />
+					<Field label={$t('conn.fieldBaseUrl')} required={!kind.urlOptional}
+						hint={kind.urlOptional ? $t('it.blankDefault', { url: kind.url }) : $t('conn.baseUrlHint')}>
+						<input bind:value={form.base_url} type="url" required={!kind.urlOptional} placeholder={kind.url} class="input input-bordered input-sm" />
 					</Field>
 					<Field label={$t(kind.remote)} required hint={$t(kind.remoteHint)}>
 						<input bind:value={form.remote_project} required class="input input-bordered input-sm font-mono" />
