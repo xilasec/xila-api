@@ -2959,6 +2959,7 @@ paths:
         - { $ref: "#/components/parameters/ScanUploadForce" }
         - { $ref: "#/components/parameters/ScanUploadSplitAssets" }
         - { $ref: "#/components/parameters/ScanUploadSourceRoot" }
+        - { $ref: "#/components/parameters/ScanUploadRepoURL" }
       requestBody:
         required: true
         description: The raw scanner output.
@@ -3102,6 +3103,7 @@ paths:
         - { $ref: "#/components/parameters/ScanUploadForce" }
         - { $ref: "#/components/parameters/ScanUploadSplitAssets" }
         - { $ref: "#/components/parameters/ScanUploadSourceRoot" }
+        - { $ref: "#/components/parameters/ScanUploadRepoURL" }
       requestBody:
         required: true
         description: The raw scanner output.
@@ -6952,6 +6954,47 @@ paths:
               schema: { $ref: "#/components/schemas/Asset" }
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+
+  /assets/{assetID}/owner:
+    post:
+      operationId: moveAsset
+      tags: [Assets]
+      summary: Move an asset to another project
+      description: |
+        Files the asset in another project of its organization by hand, with
+        its findings, their comments and history (each records the move).
+        Findings on the default version land on the target's default version,
+        others on its version of the same name. Risk acceptances stay with the
+        project that decided them: an accepted finding reopens. Automation
+        never moves the asset again. Needs editor on both projects; a target
+        that already has its own asset for the image is refused.
+      parameters:
+        - { name: assetID, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project_id]
+              properties:
+                project_id: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Moved (or already there, now pinned).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  from: { type: string, format: uuid }
+                  to: { type: string, format: uuid }
+                  findings: { type: integer, description: Findings moved. }
+                  superseded: { type: boolean }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
 
   /assets/{assetID}/relations:
     get:
@@ -10815,6 +10858,18 @@ components:
         a finding keeps its identity, and its triage, when the checkout moves
         to another directory or runner. `xila upload` sends it by default.
       schema: { type: string, maxLength: 4096 }
+    ScanUploadRepoURL:
+      name: repo_url
+      in: query
+      description: |
+        The repository the uploading CI job runs in (`xila upload` sends it
+        from the CI environment, credentials stripped). A source scan (no
+        image, no asset) sets its project's repository when the project has
+        none and no other project of the organization has it. An image scan
+        says the image is built from that repository: the project of the
+        organization with that repository owns the image (see Repository
+        ownership), and the scan is filed there.
+      schema: { type: string, maxLength: 2048 }
     SbomUploadArtifact: { name: artifact, in: query, description: Overrides the SBOM's own subject name., schema: { type: string } }
     SbomUploadVersion: { name: version, in: query, description: The artifact's own version (not the project branch)., schema: { type: string } }
     SbomUploadBranch: { name: branch, in: query, description: The project branch this SBOM describes. Omit for the default version., schema: { type: string } }
@@ -12505,7 +12560,8 @@ components:
           type: [string, "null"]
           format: uuid
           readOnly: true
-          description: The router project that filed this scan here, as its share of an organization-wide cloud export (see Cloud routing).
+          description: The project that filed this scan here, as a router's share of an organization-wide cloud export (see Cloud routing) or as an upload of an image another project owns (see Repository ownership).
+        repo_url: { type: string, readOnly: true, description: The repository the uploading CI job said it runs in. }
         unchanged_of:
           type: [string, "null"]
           format: uuid
@@ -12734,9 +12790,9 @@ components:
       type: object
       properties:
         id: { type: integer }
-        kind: { type: string, enum: [created, status, severity, assignee, comment, attachment, assessment, tags, custom_field] }
+        kind: { type: string, enum: [created, status, severity, assignee, comment, attachment, assessment, tags, custom_field, duplicate, vex, project] }
         field: { type: string, description: "For `custom_field`: the field's key. `from`/`to` are its values (a user field shows the email)." }
-        from: { type: string, nullable: true, description: "For `assessment`: the requested change, e.g. `status → false_positive`." }
+        from: { type: string, nullable: true, description: "For `assessment`: the requested change, e.g. `status → false_positive`. For `project`: the project the finding moved from (with its asset)." }
         to: { type: string, nullable: true, description: "For `assessment`: `pending`, `approved` or `rejected`." }
         actor: { type: string, description: "A user id, or `system` for automatic changes. For an approved assessment the change itself is attributed to the requester; the `assessment`/`approved` event to the approver." }
         note: { type: string, description: "The reason given with the change (for an assessment decision, the reviewer's note)." }
@@ -13464,6 +13520,18 @@ components:
             gke-workloads pull that saw them reported; they count for a
             registry's report like current_digests.
         deployed_at: { type: [string, "null"], format: date-time }
+        owner_source:
+          type: string
+          enum: ["", ci, label, provenance, manual]
+          readOnly: true
+          description: |
+            Why the asset is in its project: the CI of the project's repository
+            scanned it (ci), its org.opencontainers.image.source label names the
+            repository (label), its build provenance does (provenance), or a
+            person moved it (manual, which automation never overrides). Empty:
+            where it was first seen.
+        owner_evidence: { type: string, readOnly: true }
+        owner_changed_at: { type: [string, "null"], format: date-time, readOnly: true }
         current_digests:
           type: array
           items: { type: string }

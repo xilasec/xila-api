@@ -178,9 +178,13 @@ func (h *Handler) ingestProject(c *fiber.Ctx, projectID string) error {
 		Force:        c.QueryBool("force", false),
 		SplitAssets:  c.QueryBool("split_assets", false),
 		SourceRoot:   strings.TrimSpace(c.Query("source_root")),
+		RepoURL:      strings.TrimSpace(c.Query("repo_url")),
 	}
 	if len(req.Asset) > 1024 {
 		return fiber.NewError(fiber.StatusBadRequest, "asset is longer than 1024 characters")
+	}
+	if len(req.RepoURL) > 2048 {
+		return fiber.NewError(fiber.StatusBadRequest, "repo_url is longer than 2048 characters")
 	}
 	if len(req.SourceRoot) > 4096 {
 		return fiber.NewError(fiber.StatusBadRequest, "source_root is longer than 4096 characters")

@@ -34,6 +34,11 @@ type trivyReport struct {
 			Name   string `json:"Name"`
 		} `json:"OS"`
 		RepoDigests []string `json:"RepoDigests"`
+		ImageConfig struct {
+			Config struct {
+				Labels map[string]string `json:"Labels"`
+			} `json:"config"`
+		} `json:"ImageConfig"`
 	} `json:"Metadata"`
 	Results []struct {
 		Target            string               `json:"Target"`
@@ -115,7 +120,8 @@ func (Trivy) ParseIdentity(r io.Reader) ([]ParsedFinding, ReportIdentity, error)
 	if report.ArtifactType == "container_image" {
 		image = report.ArtifactName
 		osName = strings.TrimSpace(report.Metadata.OS.Family + " " + report.Metadata.OS.Name)
-		ident = ReportIdentity{Image: image, Digests: report.Metadata.RepoDigests}
+		ident = ReportIdentity{Image: image, Digests: report.Metadata.RepoDigests,
+			Source: strings.TrimSpace(report.Metadata.ImageConfig.Config.Labels[OCISourceLabel])}
 	}
 	var out []ParsedFinding
 	for _, res := range report.Results {

@@ -21,6 +21,7 @@ import (
 	neturl "net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -178,7 +179,7 @@ func globalFlags(fs *flag.FlagSet) (url, token, oidcToken *string) {
 // scanOnlyFlags and sbomOnlyFlags are refused in the other upload mode, so a
 // flag the server would ignore can't look like it took effect.
 var (
-	scanOnlyFlags = []string{"scanner", "format", "commit", "engagement", "force", "split-assets", "source-root", "asset", "asset-type"}
+	scanOnlyFlags = []string{"scanner", "format", "commit", "engagement", "force", "split-assets", "source-root", "asset", "asset-type", "repo-url"}
 	sbomOnlyFlags = []string{"artifact-version", "strict"}
 )
 
@@ -269,6 +270,7 @@ func cmdUpload(args []string, out, errw io.Writer) int {
 	assetType := fs.String("asset-type", "container_image", "with --asset: its type (container_image, repository, host, cloud_resource, kubernetes, serverless)")
 	splitAssets := fs.Bool("split-assets", false, "file each finding under the host asset of the machine it names (multi-host infrastructure scans)")
 	sourceRoot := fs.String("source-root", detectSourceRoot(), "the directory the scanner ran in; absolute paths under it are stored relative to it (default: the CI workspace, else the enclosing git checkout, else the working directory; \"\" to send none)")
+	repoURL := fs.String("repo-url", detectRepoURL(), "the repository this CI job runs in: a source scan sets an empty project repository, an image scan files the image with the project of that repository (default: from the CI environment; \"\" to send none)")
 	gate := fs.Bool("gate", false, "run the gate after upload; non-zero exit on failure")
 	newOnly := fs.Bool("new", false, "with --gate: evaluate only newly-introduced findings")
 	baseline := fs.String("baseline", "", "with --gate: compare against this baseline branch for new-only (overrides the stored policy's baseline_branch)")
@@ -293,7 +295,8 @@ func cmdUpload(args []string, out, errw io.Writer) int {
 	}
 
 	kind, params := "scans", map[string]string{"scanner": *scanner, "format": *format, "commit": *commit,
-		"engagement_id": *engagement, "source_root": *sourceRoot, "force": flagTrue(*force), "split_assets": flagTrue(*splitAssets)}
+		"engagement_id": *engagement, "source_root": *sourceRoot, "force": flagTrue(*force), "split_assets": flagTrue(*splitAssets),
+		"repo_url": stripCredentials(*repoURL)}
 	if *asset != "" {
 		params["asset"], params["asset_type"] = *asset, *assetType
 	}
@@ -663,6 +666,42 @@ func apiError(body []byte) string {
 // enclosing git checkout, else the working directory. A wrong guess is
 // harmless (paths outside it are kept as they are); a scanner that ran in a
 // container sees its own mount point, which --source-root names.
+// detectRepoURL is the repository the CI job runs in, as the CI says ("" =
+// not in a CI that says).
+func detectRepoURL() string {
+	if s, r := os.Getenv("GITHUB_SERVER_URL"), os.Getenv("GITHUB_REPOSITORY"); s != "" && r != "" {
+		return strings.TrimSuffix(s, "/") + "/" + r // GitHub Actions
+	}
+	for _, env := range []string{
+		"CI_PROJECT_URL",            // GitLab CI
+		"BUILD_REPOSITORY_URI",      // Azure Pipelines
+		"BITBUCKET_GIT_HTTP_ORIGIN", // Bitbucket Pipelines
+		"CIRCLE_REPOSITORY_URL",     // CircleCI
+		"BUILDKITE_REPO",            // Buildkite
+		"GIT_URL",                   // Jenkins (git plugin)
+	} {
+		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// stripCredentials drops user info from a repository URL: a CI may embed a
+// token in it (https://user:token@host/…), which must never leave the job.
+// An scp-like address (git@host:owner/repo) names a user, not a secret.
+func stripCredentials(repo string) string {
+	u, err := neturl.Parse(repo)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		if i := strings.Index(repo, "@"); i >= 0 && strings.Contains(repo[:i], ":") {
+			return repo[i+1:] // user:secret@host/... without a scheme
+		}
+		return repo
+	}
+	u.User = nil
+	return u.String()
+}
+
 func detectSourceRoot() string {
 	for _, env := range []string{
 		"GITHUB_WORKSPACE",       // GitHub Actions

@@ -66,6 +66,7 @@ import (
 	"github.com/xilasec/xila-api/internal/observability"
 	"github.com/xilasec/xila-api/internal/oidc"
 	"github.com/xilasec/xila-api/internal/org"
+	"github.com/xilasec/xila-api/internal/ownership"
 	"github.com/xilasec/xila-api/internal/pkgmeta"
 	"github.com/xilasec/xila-api/internal/policy"
 	"github.com/xilasec/xila-api/internal/portfolio"
@@ -411,11 +412,13 @@ func run() error {
 	if cfg.NVD.Enabled {
 		appliers = append(appliers, nvdSvc)
 	}
+	ownershipSvc := ownership.NewService(ownership.NewRepository(db), findingRepo)
 	ingestSvc := scan.NewService(scanRepo, findingRepo, projectRepo, parsers, notifySvc, appliers, scanRepo).
 		WithFollowUps(remediationSvc).
 		WithSkipUnchanged(cfg.Ingest.SkipUnchanged).
 		WithAssets(assetRepo).
 		WithRouting(cloudRouteRepo).
+		WithOwnership(ownershipSvc).
 		WithPayloadStore(payloadStore).
 		WithCustomParsers(customParserSvc).
 		WithGate(gateEval)
@@ -652,6 +655,7 @@ func run() error {
 		PkgMeta:      pkgmeta.NewHandler(pkgmetaRepo, pkgmetaSvc).WithPrivateRegistries(privateRegistries),
 		Component:    component.NewHandler(componentSvc),
 		CloudRouting: cloudroute.NewHandler(cloudRouteRepo),
+		Ownership:    ownership.NewHandler(ownershipSvc, membershipRepo),
 		Correlation:  correlation.NewHandler(correlationSvc),
 		ApiToken:     apitoken.NewHandler(tokenRepo, tokenSvc).WithReauthWindow(cfg.JWT.ReauthWindow),
 		SvcAccount:   serviceaccount.NewHandler(serviceaccount.NewRepository(db), tokenSvc, tokenRepo, cfg.ServiceAccounts.KeyMaxDays),
