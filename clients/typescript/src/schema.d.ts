@@ -9567,6 +9567,9 @@ export interface components {
                 max_epss?: number | null;
                 direct?: boolean | null;
                 finding_ids?: string[];
+                /** @description The project's repository. */
+                repo_url?: string;
+                locations?: components["schemas"]["ChangeLocation"][];
             }[];
             no_fix?: {
                 findings?: number;
@@ -9576,6 +9579,34 @@ export interface components {
                 };
             };
             pagination?: components["schemas"]["Pagination"];
+        };
+        /**
+         * @description One place a change applies: an asset (an image, a host, a cloud
+         *     resource; none for the project itself, such as its repository) and the
+         *     file there (a manifest, or the scanner's target inside an image), with
+         *     the findings the change closes in it.
+         */
+        ChangeLocation: {
+            /**
+             * Format: uuid
+             * @description Absent for the project itself.
+             */
+            asset_id?: string;
+            asset_type?: components["schemas"]["AssetType"];
+            /** @description The asset's identifier (an image repository */
+            asset?: string;
+            file_path?: string;
+            findings?: number;
+            /** @description The workloads running the asset (an image a cluster runs), by asset identifier. */
+            running_in?: string[];
+            /**
+             * Format: uuid
+             * @description Set on root causes
+             */
+            project_id?: string;
+            project_name?: string;
+            /** @description The location's project repository (root causes). */
+            repo_url?: string;
         };
         /** @enum {string} */
         RemediationKind: "package_upgrade" | "base_image" | "iac_rule" | "code_location" | "config";
@@ -9601,6 +9632,10 @@ export interface components {
             file_path?: string;
             resource?: string;
             rule_id?: string;
+            /** @description The project's repository. */
+            repo_url?: string;
+            /** @description Where the change applies */
+            locations?: components["schemas"]["ChangeLocation"][];
             closes?: number;
             by_severity?: {
                 [key: string]: number;
@@ -9727,6 +9762,8 @@ export interface components {
             /** @description How many projects you can see carry this change. */
             projects?: number;
             project_ids?: string[];
+            /** @description Where the change applies in every affected project. */
+            locations?: components["schemas"]["ChangeLocation"][];
             /** @description Summed over every affected project. */
             findings?: number;
             by_severity?: {

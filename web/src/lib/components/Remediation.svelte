@@ -10,6 +10,7 @@
 	import Badge from '#lib/components/Badge.svelte';
 	import State from '#lib/components/State.svelte';
 	import Pagination from '#lib/components/Pagination.svelte';
+	import Locations from '#lib/components/Locations.svelte';
 
 	/** @type {{ projectId?: string }} */
 	let { projectId = '' } = $props();
@@ -237,6 +238,7 @@
 							<span class="badge badge-ghost badge-xs mr-1">{$t(KIND_KEY[p.kind] ?? KIND_KEY.config)}</span>
 							{p.title}
 							{#if p.target}<span class="font-mono text-xs"> → <span class="text-success">{p.target}</span></span>{/if}
+							{#if p.locations?.length}<div class="mt-1"><Locations locations={p.locations} repoUrl={p.repo_url} compact /></div>{/if}
 						</td>
 						<td class="text-xs whitespace-nowrap">
 							{$t('triage.findingsCount', { count: p.closes })}

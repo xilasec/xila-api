@@ -12191,6 +12191,8 @@ components:
               max_epss: { type: [number, "null"] }
               direct: { type: [boolean, "null"] }
               finding_ids: { type: array, items: { type: string, format: uuid } }
+              repo_url: { type: string, description: The project's repository. }
+              locations: { type: array, items: { $ref: "#/components/schemas/ChangeLocation" } }
         no_fix:
           type: object
           properties:
@@ -12198,6 +12200,27 @@ components:
             packages: { type: integer }
             by_severity: { type: object, additionalProperties: { type: integer } }
         pagination: { $ref: "#/components/schemas/Pagination" }
+
+    ChangeLocation:
+      type: object
+      description: |
+        One place a change applies: an asset (an image, a host, a cloud
+        resource; none for the project itself, such as its repository) and the
+        file there (a manifest, or the scanner's target inside an image), with
+        the findings the change closes in it.
+      properties:
+        asset_id: { type: string, format: uuid, description: Absent for the project itself. }
+        asset_type: { $ref: "#/components/schemas/AssetType" }
+        asset: { type: string, description: The asset's identifier (an image repository, a host, a resource name). }
+        file_path: { type: string }
+        findings: { type: integer }
+        running_in:
+          type: array
+          items: { type: string }
+          description: The workloads running the asset (an image a cluster runs), by asset identifier.
+        project_id: { type: string, format: uuid, description: Set on root causes, which span projects. }
+        project_name: { type: string }
+        repo_url: { type: string, description: The location's project repository (root causes). }
 
     RemediationKind:
       type: string
@@ -12226,6 +12249,8 @@ components:
         file_path: { type: string }
         resource: { type: string }
         rule_id: { type: string }
+        repo_url: { type: string, description: The project's repository. }
+        locations: { type: array, items: { $ref: "#/components/schemas/ChangeLocation" }, description: Where the change applies, most findings first. }
         closes: { type: integer }
         by_severity: { type: object, additionalProperties: { type: integer } }
         max_severity: { $ref: "#/components/schemas/Severity" }
@@ -12324,6 +12349,7 @@ components:
         rule_id: { type: string }
         projects: { type: integer, description: How many projects you can see carry this change. }
         project_ids: { type: array, items: { type: string, format: uuid } }
+        locations: { type: array, items: { $ref: "#/components/schemas/ChangeLocation" }, description: Where the change applies in every affected project. }
         findings: { type: integer, description: Summed over every affected project. }
         by_severity: { type: object, additionalProperties: { type: integer } }
         max_severity: { $ref: "#/components/schemas/Severity" }

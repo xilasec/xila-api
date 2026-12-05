@@ -1787,6 +1787,14 @@ type FixCandidate struct {
 	// Resource is the IaC / cloud resource the finding is on, when the scanner
 	// names it separately from the file (metadata "resource").
 	Resource string
+	// Where it is: the finding's asset (none: the project itself, such as
+	// its repository), the workloads running that asset when it is an image
+	// (deployed_as), and the project's repository.
+	AssetID   string
+	AssetType string
+	Asset     string
+	RunningIn []string
+	RepoURL   string
 }
 
 // FixFilter selects fix candidates.
@@ -1808,8 +1816,17 @@ func (r *Repository) FixCandidates(ctx context.Context, ff FixFilter) ([]FixCand
 	q := `SELECT f.id, f.project_id, p.name, f.scanner, f.category, f.rule_id, f.title, f.severity, f.priority,
 			f.kev, f.epss, f.package_name, f.package_version, f.fixed_version, f.purl, f.dep_direct, f.file_path,
 			COALESCE(f.metadata->>'image', ''), COALESCE(f.metadata->>'pkg_class', ''),
-			COALESCE(f.metadata->>'os', ''), COALESCE(f.metadata->>'resource', '')
+			COALESCE(f.metadata->>'os', ''), COALESCE(f.metadata->>'resource', ''),
+			COALESCE(f.asset_id::text, ''), COALESCE(a.type, ''), COALESCE(a.identifier, ''),
+			COALESCE(run.workloads, '{}'), p.repo_url
 		FROM findings f JOIN projects p ON p.id = f.project_id
+		LEFT JOIN assets a ON a.id = f.asset_id
+		LEFT JOIN (
+			SELECT r.from_asset_id, array_agg(w.identifier ORDER BY w.identifier) AS workloads
+			FROM asset_relations r JOIN assets w ON w.id = r.to_asset_id
+			WHERE r.kind = 'deployed_as'
+			GROUP BY r.from_asset_id
+		) run ON run.from_asset_id = f.asset_id
 		WHERE f.status IN ('open', 'confirmed') AND f.duplicate_of IS NULL AND f.scanner <> 'policy'
 			AND f.` + strings.TrimSpace(onDefaultVersion) + ` AND` + archive.Finding("f")
 	args := []any{}
@@ -1843,7 +1860,8 @@ func (r *Repository) FixCandidates(ctx context.Context, ff FixFilter) ([]FixCand
 		var c FixCandidate
 		if err := rows.Scan(&c.ID, &c.ProjectID, &c.ProjectName, &c.Scanner, &c.Category, &c.RuleID, &c.Title,
 			&c.Severity, &c.Priority, &c.KEV, &c.EPSS, &c.PackageName, &c.PackageVersion, &c.FixedVersion,
-			&c.Purl, &c.DepDirect, &c.FilePath, &c.Image, &c.PkgClass, &c.OS, &c.Resource); err != nil {
+			&c.Purl, &c.DepDirect, &c.FilePath, &c.Image, &c.PkgClass, &c.OS, &c.Resource,
+			&c.AssetID, &c.AssetType, &c.Asset, &c.RunningIn, &c.RepoURL); err != nil {
 			return nil, err
 		}
 		out = append(out, c)

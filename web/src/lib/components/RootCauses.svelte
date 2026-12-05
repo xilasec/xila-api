@@ -10,6 +10,7 @@
 	import Badge from '#lib/components/Badge.svelte';
 	import State from '#lib/components/State.svelte';
 	import Pagination from '#lib/components/Pagination.svelte';
+	import Locations from '#lib/components/Locations.svelte';
 
 	/** @typedef {import('#lib/i18n.js').MessageKey} MessageKey */
 	const SEVS = ['critical', 'high', 'medium', 'low'];
@@ -162,6 +163,7 @@
 							<span class="badge badge-ghost badge-xs mr-1">{$t(KIND_KEY[rc.kind] ?? KIND_KEY.config)}</span>
 							<span class="font-medium">{rc.title}</span>
 							{#if rc.target}<span class="font-mono text-xs text-success ml-1">→ {rc.target}</span>{/if}
+							{#if rc.locations?.length}<div class="mt-1"><Locations locations={rc.locations} compact showProject /></div>{/if}
 						</td>
 						<td>{rc.projects}</td>
 						<td class="text-xs">
@@ -196,6 +198,10 @@
 								{#if !detail}
 									<span class="loading loading-spinner loading-xs"></span>
 								{:else}
+									{#if rc.locations?.length}
+										<h4 class="text-xs font-semibold mb-1">{$t('fixplan.whereTitle')}</h4>
+										<div class="mb-3"><Locations locations={rc.locations} showProject /></div>
+									{/if}
 									<ul class="text-sm space-y-2">
 										{#each detail.affected_projects as p (p.project_id)}
 											<li class="flex flex-wrap items-center gap-2">
