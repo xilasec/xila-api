@@ -802,9 +802,12 @@ highest-priority row per `(version_id, asset_id, correlation_key)` as primary
 the rest `duplicate_of` it. For a non-location group that happens
 unconditionally (same scanner or not); for a location-keyed group
 (`correlation_key LIKE 'loc|%'`), only when every member of that group is a
-different scanner (`scanner_counts`: `count(*) = count(DISTINCT scanner)` per
-`(version_id, asset_id, correlation_key)`, computed in a grouped CTE since Postgres has
-no `count(DISTINCT …)` window function). A location-keyed group with more than
+different scanner (group size = distinct scanners per
+`(version_id, asset_id, correlation_key)`; the distinct count is `dense_rank()` up
+plus down less one, since Postgres has no `count(DISTINCT …)` window function).
+Election is window functions over the scoped rows, never per-group aggregates
+joined back: those joins' plans depend on statistics, and on a freshly filled
+table they became nested loops over every pair of rows. A location-keyed group with more than
 one report from the same scanner never collapses at all, not even the
 cross-scanner pairs inside it, so no member hides behind a report that isn't
 actually a duplicate of it. A migration that re-elects (000089, 000136) must
