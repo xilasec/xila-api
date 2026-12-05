@@ -2117,42 +2117,46 @@ func (r *Repository) deduplicate(ctx context.Context, projectID string, full boo
 			       OR f.last_scan_id = $2 OR f.id = ANY($3))
 			  AND NOT f.duplicate_manual
 		),
-		scanner_counts AS (
-			-- Per correlation group among electable (open/confirmed, non-archived)
-			-- findings: how many rows, and how many distinct scanners reported
-			-- them. A CVE-keyed group collapses whenever it has more than one
-			-- member, same scanner or not (unchanged from before this feature). A
-			-- location-keyed group (no CVE: category+file+line[+CWE]) collapses
-			-- only when grp = distinct_scanners, i.e. every member is a different
-			-- tool; otherwise none of its members is marked a duplicate, so one
-			-- tool's second rule on the same line never disappears behind another
-			-- tool's report of a third.
-			SELECT version_id, asset_id, correlation_key,
-				count(*) AS grp,
-				count(DISTINCT scanner) AS distinct_scanners
+		electable AS (
+			-- An archived, closed or triaged finding is never elected, nor
+			-- anyone's duplicate: it sits in partitions of its own below.
+			SELECT id, version_id, asset_id, correlation_key, scanner, priority, created_at,
+				(correlation_key IS NOT NULL AND status IN ('open', 'confirmed') AND`+archive.Finding("")+`) AS electable
 			FROM scoped
-			WHERE correlation_key IS NOT NULL AND status IN ('open', 'confirmed') AND`+archive.Finding("")+`
-			GROUP BY version_id, asset_id, correlation_key
 		),
 		ranked AS (
-			SELECT id,
-				first_value(id) OVER (
-					PARTITION BY version_id, asset_id, correlation_key ORDER BY priority DESC, created_at ASC, id ASC
-				) AS primary_id
-			FROM scoped
-			-- An archived finding is never elected, nor anyone's duplicate.
-			WHERE correlation_key IS NOT NULL AND status IN ('open', 'confirmed') AND`+archive.Finding("")+`
+			-- Per correlation group among electable findings, in one sort: its
+			-- primary, how many rows, and how many distinct scanners reported
+			-- them (dense rank up plus dense rank down, less one, since
+			-- count(DISTINCT) is no window function). Windows instead of joining
+			-- per-group aggregates back to the rows: those joins' plans depend on
+			-- statistics, and on a freshly filled table (a first large import,
+			-- before autoanalyze) they became nested loops over every pair of
+			-- rows. A CVE-keyed group collapses whenever it has more than one
+			-- member, same scanner or not. A location-keyed group (no CVE:
+			-- category+file+line[+CWE]) collapses only when grp =
+			-- distinct_scanners, i.e. every member is a different tool; otherwise
+			-- none of its members is marked a duplicate, so one tool's second
+			-- rule on the same line never disappears behind another tool's report
+			-- of a third.
+			SELECT id, correlation_key, electable,
+				first_value(id) OVER w AS primary_id,
+				count(*) OVER w AS grp,
+				dense_rank() OVER (PARTITION BY electable, version_id, asset_id, correlation_key ORDER BY scanner)
+					+ dense_rank() OVER (PARTITION BY electable, version_id, asset_id, correlation_key ORDER BY scanner DESC)
+					- 1 AS distinct_scanners
+			FROM electable
+			WINDOW w AS (PARTITION BY electable, version_id, asset_id, correlation_key
+				ORDER BY priority DESC, created_at ASC, id ASC
+				ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
 		),
 		target AS (
-			SELECT s.id, CASE
-				WHEN sc.grp > 1 AND s.id <> r.primary_id
-				     AND (s.correlation_key NOT LIKE 'loc|%' OR sc.grp = sc.distinct_scanners)
-					THEN r.primary_id
+			SELECT id, CASE
+				WHEN electable AND grp > 1 AND id <> primary_id
+				     AND (correlation_key NOT LIKE 'loc|%' OR grp = distinct_scanners)
+					THEN primary_id
 				ELSE NULL END AS dup
-			FROM scoped s
-			LEFT JOIN ranked r ON r.id = s.id
-			LEFT JOIN scanner_counts sc ON sc.version_id = s.version_id
-				AND sc.asset_id IS NOT DISTINCT FROM s.asset_id AND sc.correlation_key = s.correlation_key
+			FROM ranked
 		)
 		UPDATE findings f SET duplicate_of = t.dup
 		FROM target t
