@@ -574,13 +574,24 @@ func (s *Service) AddFindings(ctx context.Context, projectID, versionID, scanner
 }
 
 // Target is where AddFindingsTo records findings: a project, optionally one
-// of its versions (empty = the default) and one of its engagements.
+// of its versions (empty = the default), one of its engagements and one of
+// its assets.
 type Target struct {
 	ProjectID    string
 	VersionID    string
 	EngagementID string
+	// AssetID files the findings under that asset (an SBOM's image): part of
+	// their identity, and the scope auto-close compares them in.
+	AssetID string
 	// Actor is the user the findings' history attributes them to ("" = system).
 	Actor string
+}
+
+// ApplyFindingsTo is ApplyFindings into an explicit target: the complete
+// current view of the producer there, so what it no longer reports there
+// closes (and nothing elsewhere does).
+func (s *Service) ApplyFindingsTo(ctx context.Context, t Target, scannerName string, category domain.Category, findings []finding.Finding) (Scan, error) {
+	return s.applyFindings(ctx, t, scannerName, category, findings, true)
 }
 
 // AddFindingsTo is AddFindings into an explicit target — how manual findings
@@ -601,6 +612,9 @@ func (s *Service) applyFindings(ctx context.Context, t Target, scannerName strin
 	if t.EngagementID != "" {
 		sc.EngagementID = &t.EngagementID
 	}
+	if t.AssetID != "" {
+		sc.AssetID = &t.AssetID
+	}
 	sc, err = s.scans.Create(ctx, sc)
 	if err != nil {
 		return Scan{}, err
@@ -612,6 +626,9 @@ func (s *Service) applyFindings(ctx context.Context, t Target, scannerName strin
 		findings[i].Scanner = scannerName
 		findings[i].VersionID = sc.VersionID
 		findings[i].LastScanID = &sc.ID
+		if t.AssetID != "" {
+			assetScoped(&findings[i], t.AssetID)
+		}
 		summary[string(findings[i].Severity)]++
 	}
 	if err := s.findings.UpsertBatch(ctx, findings, t.Actor); err != nil {
@@ -755,6 +772,37 @@ func (s *Service) notifyNewFindings(ctx context.Context, projectID, scanner, sca
 			"scanner": scanner,
 		},
 	})
+}
+
+// ApplyOrder orders the assets a producer applies to, one target each
+// ("" = no asset): distinct, sorted, with "" last. An asset's findings adopt
+// their asset-less copies (assetScoped), so the asset-less target must come
+// after them: applied first, its auto-close would close the copies they are
+// about to adopt, reopening them and losing their triage.
+func ApplyOrder(assets []string) []string {
+	out := slices.Clone(assets)
+	slices.SortFunc(out, func(a, b string) int {
+		if (a == "") != (b == "") {
+			if a == "" {
+				return 1
+			}
+			return -1
+		}
+		return strings.Compare(a, b)
+	})
+	return slices.Compact(out)
+}
+
+// assetScoped files a producer's finding under an asset: the asset joins its
+// identity (as in fingerprint), and an asset-less copy of it, from before the
+// producer knew the asset, is adopted rather than duplicated.
+func assetScoped(f *finding.Finding, assetID string) {
+	f.AssetID = &assetID
+	if f.AdoptFingerprint == "" {
+		f.AdoptFingerprint = f.Fingerprint
+	}
+	sum := sha256.Sum256([]byte(f.Fingerprint + "|asset:" + assetID))
+	f.Fingerprint = hex.EncodeToString(sum[:])
 }
 
 // toFinding converts a parsed finding into a persistable finding, assigning the

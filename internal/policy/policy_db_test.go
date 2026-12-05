@@ -10,6 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/xilasec/xila-api/internal/asset"
+	"github.com/xilasec/xila-api/internal/assetkey"
 	"github.com/xilasec/xila-api/internal/domain"
 	"github.com/xilasec/xila-api/internal/finding"
 	"github.com/xilasec/xila-api/internal/license"
@@ -93,6 +95,12 @@ type comp struct{ name, version, license string }
 // policy evaluator hook.
 func (e *env) upload(projectID, branch string, comps ...comp) {
 	e.t.Helper()
+	e.uploadAs(projectID, "app", branch, comps...)
+}
+
+// uploadAs is upload of an SBOM about artifact.
+func (e *env) uploadAs(projectID, artifact, branch string, comps ...comp) {
+	e.t.Helper()
 	var parts []string
 	for _, c := range comps {
 		lic := ""
@@ -104,7 +112,7 @@ func (e *env) upload(projectID, branch string, comps ...comp) {
 	}
 	doc := `{"bomFormat":"CycloneDX","specVersion":"1.5","metadata":{"component":{"name":"app","version":"1"}},"components":[` +
 		strings.Join(parts, ",") + `]}`
-	if _, err := e.sboms.Ingest(e.ctx, sbom.IngestRequest{ProjectID: projectID, Artifact: "app", Branch: branch},
+	if _, err := e.sboms.Ingest(e.ctx, sbom.IngestRequest{ProjectID: projectID, Artifact: artifact, Branch: branch},
 		strings.NewReader(doc)); err != nil {
 		e.t.Fatalf("upload sbom: %v", err)
 	}
@@ -198,6 +206,43 @@ func TestUploadRaisesAndResolvesViolations(t *testing.T) {
 	}
 	if got.Status != domain.FindingRemediated {
 		t.Errorf("status after the fix = %s, want remediated", got.Status)
+	}
+}
+
+// An image's SBOM files its violations on the image asset: the same GPL
+// component in an image SBOM and in an unlinked one is two violations, and
+// the image's next SBOM (same artifact, as `xila upload --artifact` names
+// it) dropping it closes only the image's.
+func TestViolationsFiledPerImage(t *testing.T) {
+	e := setup(t)
+	p := e.project()
+	const repo = "us-east1-docker.pkg.dev/acme-prod/apps/api"
+	img, err := asset.NewRepository(e.pool).ResolveIdentities(e.ctx, p, []assetkey.Identity{assetkey.Image(repo + ":1.4")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gpl := comp{"copyleft", "1.0.0", "GPL-3.0-only"}
+	e.uploadAs(p, repo, "", gpl)
+	e.upload(p, "", gpl)
+	byAsset := map[string]finding.Finding{}
+	for _, v := range open(e.violations(p)) {
+		a := ""
+		if v.AssetID != nil {
+			a = *v.AssetID
+		}
+		byAsset[a] = v
+	}
+	if len(byAsset) != 2 || byAsset[img[0].ID].ID == "" || byAsset[""].ID == "" {
+		t.Fatalf("open violations by asset = %v, want one on the image and one without an asset", byAsset)
+	}
+
+	e.uploadAs(p, repo, "", comp{"mit", "1.0.0", "MIT"})
+	got, err := e.findings.Get(e.ctx, byAsset[img[0].ID].ID)
+	if err != nil || got.Status != domain.FindingRemediated {
+		t.Errorf("image violation after the image dropped it: %v (%v), want remediated", got.Status, err)
+	}
+	if got, err := e.findings.Get(e.ctx, byAsset[""].ID); err != nil || got.Status != domain.FindingOpen {
+		t.Errorf("unlinked SBOM's violation: %v (%v), want still open", got.Status, err)
 	}
 }
 

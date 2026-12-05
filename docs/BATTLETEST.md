@@ -101,10 +101,13 @@ finding on dompurify 3.2.7 remained after the current SBOM moved to 3.4.7.
   existing install the startup sweep applies it (9,582 findings in about
   100 s); it adds about a third to the ingest of such an image (108 s → 144 s
   for 10k findings), since the policy engine writes per finding.
-- **SBOM-derived findings are per project, not per image.** The advisory
-  matcher (`osv`) and component policies (`policy`) produce one finding per
-  package across the project's current SBOMs, without an asset, so they don't
-  deduplicate with the image-scoped Trivy/Grype findings for the same package.
+- **SBOM-derived findings land on the image only when its SBOM names it.**
+  The advisory matcher (`osv`) and component policies (`policy`) file an
+  SBOM's findings on the image asset its artifact (and digest) identifies, so
+  they deduplicate with Trivy's and Grype's. An SBOM named after something
+  that isn't an image the project scans keeps its findings on the project.
+  Each artifact name is its own current snapshot, so name an image's SBOMs
+  the same on every build (`xila upload --artifact`), not by tag.
 
 - **Unpinned dependencies.** pygoat dropped Django's version pin
   (`Django` with no version) in one commit and pinned it again later. No tool
