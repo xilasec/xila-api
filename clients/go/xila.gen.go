@@ -6207,7 +6207,7 @@ type ConnectorPullResult struct {
 	Closed    *int       `json:"closed,omitempty"`
 	Connector *Connector `json:"connector,omitempty"`
 
-	// Imported Findings the remote reported.
+	// Imported Findings recorded in the connector's project. For a cloud router, its share after routing: findings routed to their owning projects are counted in those projects' scans.
 	Imported *int `json:"imported,omitempty"`
 
 	// New Findings this pull created.
