@@ -142,3 +142,81 @@ func TestBatchAppliesAndRevertsAtScaleLikePerFindingSemantics(t *testing.T) {
 		t.Errorf("%d status events have the wrong actor, want 0 (all %q)", got, actor)
 	}
 }
+
+// TestTrackingRowFailureRollsBackFindingWritesToo: evaluate writes a pass's
+// finding status/severity changes and its vuln_policy_matches tracking rows
+// in one transaction. A trigger that makes the tracking-row insert fail
+// stands in for any such failure (a constraint violation, a dropped
+// connection mid-batch): the finding must come back exactly as it was,
+// never changed without a tracking row to revert or reclaim it later.
+func TestTrackingRowFailureRollsBackFindingWritesToo(t *testing.T) {
+	pool := pgtest.Pool(t)
+	ctx := context.Background()
+	findingRepo := finding.NewRepository(pool)
+	policyRepo := vulnpolicy.NewRepository(pool)
+	policySvc := vulnpolicy.NewService(policyRepo, findingRepo, findingRepo)
+
+	projectID := seedProject(t, pool, "vp-atomic")
+	f, err := findingRepo.Upsert(ctx, finding.Finding{
+		ProjectID: projectID, Fingerprint: "fp-atomic", Scanner: "trivy", Category: domain.CategorySCA,
+		RuleID: "CVE-2024-9", Title: "Kernel CVE", Severity: domain.SeverityHigh,
+		CVE: []string{"CVE-2024-9"}, PackageName: "linux-libc-dev", PackageVersion: "6.1.0",
+	})
+	if err != nil {
+		t.Fatalf("seed finding: %v", err)
+	}
+
+	p := vulnpolicy.Draft()
+	p.Name = "atomic test policy"
+	p.Condition = `vulnerability.id == "CVE-2024-9"`
+	p.Analysis = &vulnpolicy.Analysis{State: vulnpolicy.AnalysisNotAffected}
+	if err := p.Validate(vulnpolicy.Schema); err != nil {
+		t.Fatalf("validate: %v", err)
+	}
+	if _, err := policyRepo.Create(ctx, p, "admin"); err != nil {
+		t.Fatalf("create policy: %v", err)
+	}
+
+	// Make the tracking-row write fail, deterministically, from inside the
+	// same transaction evaluate's finding writes run in.
+	if _, err := pool.Exec(ctx, `
+		CREATE OR REPLACE FUNCTION vuln_policy_matches_fail_for_test() RETURNS trigger
+		LANGUAGE plpgsql AS $$
+		BEGIN
+			RAISE EXCEPTION 'injected failure for atomicity test';
+		END
+		$$;
+		CREATE TRIGGER vuln_policy_matches_fail_for_test BEFORE INSERT ON vuln_policy_matches
+			FOR EACH ROW EXECUTE FUNCTION vuln_policy_matches_fail_for_test();`); err != nil {
+		t.Fatalf("install failure trigger: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := pool.Exec(context.Background(), `
+			DROP TRIGGER IF EXISTS vuln_policy_matches_fail_for_test ON vuln_policy_matches;
+			DROP FUNCTION IF EXISTS vuln_policy_matches_fail_for_test()`); err != nil {
+			t.Errorf("remove failure trigger: %v", err)
+		}
+	})
+
+	if _, err := policySvc.ApplyToProject(ctx, projectID); err == nil {
+		t.Fatal("expected the injected tracking-row failure to surface from ApplyToProject")
+	}
+
+	got, err := findingRepo.Get(ctx, f.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if got.Status != domain.FindingOpen {
+		t.Errorf("status = %q after a rolled-back pass, want still open: the finding write must not"+
+			" survive without the tracking row that would let a later evaluation revert or reclaim it", got.Status)
+	}
+	if got.ExceptionBy != "" || got.ExceptionReason != "" {
+		t.Errorf("exception_by/reason = %q/%q after rollback, want both empty", got.ExceptionBy, got.ExceptionReason)
+	}
+	if n := countSQL(t, pool, `SELECT count(*) FROM vuln_policy_matches WHERE finding_id = $1`, f.ID); n != 0 {
+		t.Errorf("tracking rows after rollback = %d, want 0", n)
+	}
+	if n := countSQL(t, pool, `SELECT count(*) FROM finding_events WHERE finding_id = $1 AND kind = 'status'`, f.ID); n != 0 {
+		t.Errorf("status events after rollback = %d, want 0 (the status write must have rolled back too)", n)
+	}
+}

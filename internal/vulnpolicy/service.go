@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/xilasec/xila-api/internal/domain"
 	"github.com/xilasec/xila-api/internal/expr"
 	"github.com/xilasec/xila-api/internal/finding"
@@ -25,19 +27,24 @@ type policyStore interface {
 	ProjectsWithCandidates(ctx context.Context) ([]string, error)
 	CandidateFindingIDs(ctx context.Context, projectID string) ([]string, error)
 	MatchesByProject(ctx context.Context, projectID string) (map[string]Match, error)
-	UpsertMatches(ctx context.Context, ms []Match) error
-	DeleteMatches(ctx context.Context, ids []string) error
+	UpsertMatches(ctx context.Context, tx pgx.Tx, ms []Match) error
+	DeleteMatches(ctx context.Context, tx pgx.Tx, ids []string) error
 	ReplaceAll(ctx context.Context, ps []Policy, actor string) ([]Policy, error)
 }
 
 // findingStore is the subset of the finding repository the engine needs.
 // SetStatusBatch / SetSeverityBatch replace what used to be one SetStatus /
-// SetSeverity call per finding — see evaluate.
+// SetSeverity call per finding — see evaluate. RunTx gives evaluate one
+// transaction shared with the policyStore's own tracking-row writes
+// (UpsertMatches / DeleteMatches), so a tracking-row failure can't leave a
+// finding changed but untracked (and the reverse).
 type findingStore interface {
 	ListForTriageScan(ctx context.Context, projectID, scanID string) ([]finding.Finding, error)
 	ListByIDs(ctx context.Context, ids []string) ([]finding.Finding, error)
-	SetStatusBatch(ctx context.Context, writes []finding.StatusWrite) error
-	SetSeverityBatch(ctx context.Context, writes []finding.SeverityWrite) ([]string, []string, int, error)
+	RunTx(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx) error) error
+	SetStatusBatch(ctx context.Context, tx pgx.Tx, writes []finding.StatusWrite) error
+	SetSeverityBatch(ctx context.Context, tx pgx.Tx, writes []finding.SeverityWrite) ([]string, error)
+	Reprioritize(ctx context.Context, s finding.PriorityScope) ([]string, int, error)
 }
 
 // deduper recomputes cross-tool grouping for a project (finding.Repository
@@ -185,24 +192,49 @@ func (s *Service) evaluate(ctx context.Context, projectID string, findings []fin
 			toUpsert = append(toUpsert, m)
 		}
 	}
-
-	if err := s.findings.SetStatusBatch(ctx, statusWrites(statusRevert)); err != nil {
-		return changed, err
+	// Nothing to write (the common steady-state case): skip opening a
+	// transaction at all.
+	noWrites := len(statusRevert) == 0 && len(statusClaim) == 0 &&
+		len(severityRevert) == 0 && len(severityClaim) == 0 &&
+		len(toUpsert) == 0 && len(toDelete) == 0
+	var severityChanged []string
+	if !noWrites {
+		// Every finding/severity write and the vuln_policy_matches tracking
+		// rows (UpsertMatches/DeleteMatches) share one transaction: a
+		// tracking-row failure must not leave a finding changed but
+		// untracked (unreclaimable, unrevertable), and the reverse.
+		if err := s.findings.RunTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			if err := s.findings.SetStatusBatch(ctx, tx, statusWrites(statusRevert)); err != nil {
+				return err
+			}
+			ids, err := s.findings.SetSeverityBatch(ctx, tx, severityWrites(severityRevert))
+			if err != nil {
+				return err
+			}
+			severityChanged = append(severityChanged, ids...)
+			if err := s.findings.SetStatusBatch(ctx, tx, statusWrites(statusClaim)); err != nil {
+				return err
+			}
+			ids, err = s.findings.SetSeverityBatch(ctx, tx, severityWrites(severityClaim))
+			if err != nil {
+				return err
+			}
+			severityChanged = append(severityChanged, ids...)
+			if err := s.policies.DeleteMatches(ctx, tx, toDelete); err != nil {
+				return err
+			}
+			return s.policies.UpsertMatches(ctx, tx, toUpsert)
+		}); err != nil {
+			return changed, err
+		}
 	}
-	if _, _, _, err := s.findings.SetSeverityBatch(ctx, severityWrites(severityRevert)); err != nil {
-		return changed, err
-	}
-	if err := s.findings.SetStatusBatch(ctx, statusWrites(statusClaim)); err != nil {
-		return changed, err
-	}
-	if _, _, _, err := s.findings.SetSeverityBatch(ctx, severityWrites(severityClaim)); err != nil {
-		return changed, err
-	}
-	if err := s.policies.DeleteMatches(ctx, toDelete); err != nil {
-		return changed, err
-	}
-	if err := s.policies.UpsertMatches(ctx, toUpsert); err != nil {
-		return changed, err
+	// Reprioritize was never part of SetSeverity's own transaction either;
+	// only the severity write itself needs to share one with the tracking
+	// rows above.
+	if len(severityChanged) > 0 {
+		if _, _, err := s.findings.Reprioritize(ctx, finding.PriorityScope{FindingIDs: severityChanged}); err != nil {
+			return changed, err
+		}
 	}
 
 	if regroup && s.dedup != nil {

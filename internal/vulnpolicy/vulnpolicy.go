@@ -677,10 +677,13 @@ func (r *Repository) MatchesByProject(ctx context.Context, projectID string) (ma
 // finding.SetStatusBatch / SetSeverityBatch's own chunking.
 const matchBatchChunk = 2000
 
-// UpsertMatches records (or updates) what a policy is holding on every
-// finding in ms — a few statements instead of one UpsertMatch call per
-// finding.
-func (r *Repository) UpsertMatches(ctx context.Context, ms []Match) error {
+// UpsertMatches records (or updates), inside tx, what a policy is holding on
+// every finding in ms — a few statements instead of one UpsertMatch call per
+// finding. tx must share a transaction with the finding status/severity
+// writes the matches track (see finding.Repository.RunTx): committing the
+// tracking rows without the finding writes they describe, or the reverse,
+// would leave a finding the policy can never reclaim or revert.
+func (r *Repository) UpsertMatches(ctx context.Context, tx pgx.Tx, ms []Match) error {
 	for start := 0; start < len(ms); start += matchBatchChunk {
 		batch := ms[start:min(start+matchBatchChunk, len(ms))]
 		findingIDs := make([]string, len(batch))
@@ -695,7 +698,7 @@ func (r *Repository) UpsertMatches(ctx context.Context, ms []Match) error {
 			appliedStatuses[i], priorStatuses[i] = m.AppliedStatus, m.PriorStatus
 			appliedSeverities[i], priorSeverities[i] = m.AppliedSeverity, m.PriorSeverity
 		}
-		if _, err := r.db.Exec(ctx, `
+		if _, err := tx.Exec(ctx, `
 			INSERT INTO vuln_policy_matches (finding_id, policy_id, policy_name, applied_status, prior_status,
 			                                 applied_severity, prior_severity, updated_at)
 			SELECT f, p, n, aps, ps, asv, psv, now()
@@ -713,13 +716,14 @@ func (r *Repository) UpsertMatches(ctx context.Context, ms []Match) error {
 	return nil
 }
 
-// DeleteMatches drops every finding in ids' tracked match (its effect is no
-// longer policy-owned: reverted, or overturned by something else), batched
-// like UpsertMatches.
-func (r *Repository) DeleteMatches(ctx context.Context, ids []string) error {
+// DeleteMatches drops, inside tx, every finding in ids' tracked match (its
+// effect is no longer policy-owned: reverted, or overturned by something
+// else), batched like UpsertMatches. Same atomicity requirement as
+// UpsertMatches: tx must share a transaction with the finding writes.
+func (r *Repository) DeleteMatches(ctx context.Context, tx pgx.Tx, ids []string) error {
 	for start := 0; start < len(ids); start += matchBatchChunk {
 		batch := ids[start:min(start+matchBatchChunk, len(ids))]
-		if _, err := r.db.Exec(ctx, `DELETE FROM vuln_policy_matches WHERE finding_id = ANY($1)`, batch); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM vuln_policy_matches WHERE finding_id = ANY($1)`, batch); err != nil {
 			return fmt.Errorf("delete vuln policy matches: %w", err)
 		}
 	}
